@@ -1,3 +1,9 @@
+> **This is the `qubes` branch of a fork** used by the
+> [CDE desktop for Qubes OS 4.3](https://github.com/arkenoi/cde-qubes): upstream
+> CDE 1.5.3 plus Qubes integration for dom0 (Qubes menu, system tray, workspace
+> previews, favorite qubes, CPU meter, label-tinted XPM window frames). Generic
+> bug fixes are offered upstream on separate `fix/*` branches, one commit each.
+
 # CDE / Motif Theme for XFCE & GTK
 
 A faithful **Common Desktop Environment (CDE) / Motif** look‑and‑feel for modern
