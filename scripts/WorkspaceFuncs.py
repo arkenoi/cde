@@ -253,6 +253,12 @@ def RunDesktopEntry(desktopentrypath):
     if not desktopentrypath or not os.path.isfile(desktopentrypath):
         print('RunDesktopEntry: no desktop entry path, ignoring click')
         return
+    # a favorite qube's entry (Favorites.py) copied or dragged elsewhere: gtk-launch
+    # finds only files in the applications directories, so run its Exec line
+    import Favorites
+    if os.path.dirname(os.path.abspath(desktopentrypath)) == os.path.abspath(Favorites.FAV_DIR):
+        Favorites.launch(desktopentrypath)
+        return
     command=execFromDesktopentrypath(desktopentrypath)
     print('RunDesktopEntry '+command)
     name=DesktopEntry.DesktopEntry(desktopentrypath).getName()

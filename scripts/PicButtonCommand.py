@@ -32,6 +32,32 @@ from xdg import DesktopEntry
 import datetime
 from math import sqrt
 import DefaultApps
+import Favorites
+import WorkspaceFuncs
+
+#: Qubes' label-coloured class icons (appvm-blue, templatevm-black, ...)
+QUBES_LABEL_ICON = re.compile(r'^(appvm|dispvm|templatevm|standalonevm|servicevm|netvm|adminvm)-'
+                              r'(red|orange|yellow|green|gray|grey|blue|purple|black)$')
+
+
+def keepsColour(entry, iconfile):
+    """True for anything whose icon carries a qube's label colour, which must stay
+    recognisable (so the panel never greys it): a qube's app (.desktop with
+    X-Qubes-VmName, also set on disposable launchers), an icon from the Qubes app
+    menus, or one of Qubes' label-coloured class icons."""
+    try:
+        if (entry.get('X-Qubes-VmName') or '').strip():
+            return True
+        icon = (entry.getIcon() or '').strip()
+    except Exception:
+        icon = ''
+    f = (iconfile or '').replace('\\', '/')
+    if '/qubes-appmenus/' in f:
+        return True
+    for n in (icon, os.path.splitext(os.path.basename(f))[0]):
+        if n and QUBES_LABEL_ICON.match(os.path.splitext(os.path.basename(n))[0]):
+            return True
+    return False
 
 def resolve_calendar_button_desktop_entry(path):
     resolved_path = PicButtonCommandLauncher1.resolve_desktop_entry(path) if path else path
@@ -94,7 +120,117 @@ class PicButtonCommand(PicButton):
     def runApp(self):
         Run(self.command)
 
-class PicButtonCommandLauncher1(PicButtonCommand):
+class ExitButton(PicButtonCommand):
+    """EXIT, with the label position known to the keyboard flag above it (KbdLayout.py)
+    and adjustable (SHIFT) to stay level with the push-pin left of the pager. Drawn as
+    the empty button plus the label rows of the EXIT sprite."""
+    SPRITE_H = 39
+    LABEL = (9, 26)      # rows of the label in the 33x39 exitbutton sprites
+    LABEL_X = (4, 28)    # and its columns
+    SHIFT = 0            # px (sprite scale) to lower the label; at 0 it is level with the pin
+    SHIFT_X = -2         # label centre column 16 -> 14, the column's (and busy light's) centre
+    def scale(self):
+        return self.height()/float(self.SPRITE_H) if self.height()>0 else 1.0
+    def label_top(self):
+        """y of the top of the (lowered) label, in this widget."""
+        return (self.LABEL[0]+self.SHIFT)*self.scale()
+    def paintEvent(self, event):
+        down=self.isDown() or self.isChecked()
+        lab=Globals.IMG['exitbuttonpressed' if down else 'exitbutton'].img
+        empty=Globals.IMG['exitbuttonemptypressed' if down else 'exitbuttonempty'].img
+        painter=QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
+        r=self.rect()
+        painter.drawPixmap(r, empty)
+        k=lab.height()/float(self.SPRITE_H)
+        y0,y1=self.LABEL
+        x0,x1=self.LABEL_X
+        src=QtCore.QRectF(x0*k, y0*k, (x1-x0)*k, (y1-y0)*k)
+        f=self.scale()
+        dst=QtCore.QRectF(int((x0+self.SHIFT_X)*f+0.5), int((y0+self.SHIFT)*f+0.5), (x1-x0)*f, (y1-y0)*f)
+        painter.drawPixmap(dst, lab, src)
+        painter.end()
+
+class FavoriteRedirect:
+    """The file manager, terminal, web browser and calendar buttons on a workspace with
+    favorite qubes start the primary favorite's app (Favorites.py). The target is worked
+    out again at the click, from the workspace shown then; refreshFavorite() only keeps
+    the mark (a corner in the qube's label colour) and the tooltip up to date. The
+    button's own desktop entry (desktopentrypath: layout, drag, copy) never changes."""
+    favKind = None      # 'launcher', 'date' or 'clock' (set by the panel)
+    favColor = None
+
+    @property
+    def favRole(self):
+        """'files', 'terminal', 'browser', 'calendar' or None, from the button's current
+        entry and drawer (so it follows a new app chosen for the button)."""
+        if not self.favKind:
+            return None
+        return Favorites.role_of(self.desktopentrypath, getattr(self.parent(), 'drawerfile', ''), self.favKind)
+
+    def favTarget(self, ws=None):
+        if not self.favRole:
+            return None
+        if ws is None:
+            ws = Favorites.current_workspace()
+        try:
+            return Favorites.target(self.opts, ws, self.favRole, Favorites.like_name(self.desktopentrypath))
+        except Exception as e:
+            print('favorite qubes: %s button: %r' % (self.favRole, e))
+            return None
+
+    def baseToolTip(self):
+        """The tooltip the button has without a redirect (its own entry's name, as set
+        at creation), read again each time: the button's app may have been changed."""
+        try:
+            return DesktopEntry.DesktopEntry(self.desktopentrypath).getName() or 'No name'
+        except Exception:
+            return self.toolTip()
+
+    def refreshFavorite(self, ws):
+        t = self.favTarget(ws)
+        if t:
+            path, qi = t
+            try:
+                name = DesktopEntry.DesktopEntry(path).getName()
+            except Exception:
+                name = path
+            self.favColor = qi['color']
+            self.setToolTip('%s\n(primary favorite qube of this workspace: %s)' % (name, qi['name']))
+        else:
+            self.favColor = None
+            self.setToolTip(self.baseToolTip())
+        self.update()
+
+    def runFavorite(self):
+        """Start the primary favorite's app if this workspace redirects; True if it did."""
+        t = self.favTarget()
+        if not t:
+            return False
+        Favorites.launch(t[0])
+        return True
+
+    def paintFavMark(self, painter):
+        """A corner in the qube's exact label colour, outlined in the panel's light and
+        dark shadow colours so every label (black, yellow, ...) shows on the button."""
+        if not self.favColor:
+            return
+        r = self.rect()
+        k = r.height() / 61.0
+        inset, size = 6 * k, 16 * k
+        x1, y1 = r.right() - inset, r.bottom() - inset
+        tri = QtGui.QPolygonF([QtCore.QPointF(x1, y1 - size), QtCore.QPointF(x1, y1), QtCore.QPointF(x1 - size, y1)])
+        painter.save()
+        painter.setOpacity(1)
+        painter.setRenderHint(QtGui.QPainter.Antialiasing)
+        pc = int(getattr(self.opts, 'panelcolor', 8))
+        painter.setPen(QtGui.QPen(QtGui.QColor(Globals.colorshash.get('bs_color_%d' % pc, '#000000')), max(1.0, 1.5 * k)))
+        painter.setBrush(QtGui.QColor(self.favColor))
+        painter.drawPolygon(tri)
+        painter.restore()
+
+
+class PicButtonCommandLauncher1(FavoriteRedirect, PicButtonCommand):
     @staticmethod
     def resolve_desktop_entry(path):
         """Resolve a .desktop file path, searching snap/flatpak dirs if not found."""
@@ -156,8 +292,10 @@ class PicButtonCommandLauncher1(PicButtonCommand):
             # Get icon name with fallback
             iconnamenoext = d.getIcon() or ''
             
-            # Find icon with multiple fallbacks
-            fileicon = findIconFromName1(iconnamenoext, self.default_icon)
+            # Find icon with multiple fallbacks (Qubes tools/qube classes: our CDE icons)
+            import QubesIcons
+            fileicon = (QubesIcons.override(iconnamenoext, desktopentrypath)
+                        or findIconFromName1(iconnamenoext, self.default_icon))
             
             # Get command with fallback
             command = d.getExec() or ''
@@ -182,10 +320,12 @@ class PicButtonCommandLauncher1(PicButtonCommand):
                     print(f"Failed to load icon: {fileicon}")
                     self.imgicon.load(self.default_icon)
             
-            # Apply grey filter if needed
+            # Apply grey filter if needed (never to a qube's icon: its colour is the
+            # qube's label, which must stay recognisable)
             try:
                 if (hasattr(Globals, 'greyicons') and Globals.greyicons and 
-                    not re.search(r'cdemotif-', fileicon or '')):
+                    not re.search(r'cdemotif-', fileicon or '') and
+                    not keepsColour(d, fileicon)):
                     self.imgicon = convertPixmap(self.imgicon, 1.1, 1, 0, 1.1)
             except Exception as e:
                 print(f"Error applying grey filter: {e}")
@@ -239,12 +379,15 @@ class PicButtonCommandLauncher1(PicButtonCommand):
         if self.displayArrows: painter.setOpacity(0.2)
         else: painter.setOpacity(self.opts.paneliconopacity)
         painter.drawPixmapCenter(event.rect(), Globals.paneliconsize/61.0, self.imgicon)
+        self.paintFavMark(painter)
         #when moving the button, draw leftright arrow on top
         if self.displayArrows:
             painter.setOpacity(1)
             painter.drawPixmapCenter(event.rect(), 1, self.arrowspng)
     #todo in need of cleaning see WorkspaceFuncs.Run() needs to be reconfigured to only use desktopentry
     def runApp(self):
+        if self.runFavorite():
+            return
         RunDesktopEntry(self.desktopentrypath)
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls(): 
@@ -255,69 +398,73 @@ class PicButtonCommandLauncher1(PicButtonCommand):
         if not event.mimeData().hasUrls():
             super(PicButtonCommandLauncher1, self).dropEvent(event)
             return
-            
         try:
             for url in event.mimeData().urls():
-                filename = str(url.toLocalFile())
+                filename = str(url.toLocalFile() or url.path())
                 if not os.path.isfile(filename):
                     print(f"Dropped file not found: {filename}")
                     continue
-                    
-                self.desktopentrypath = filename
-                
-                try:
-                    # Load desktop entry
-                    x = DesktopEntry.DesktopEntry(filename)
-                    
-                    # Get icon with fallback
-                    icon = x.getIcon() or ''
-                    iconfile = findIconFromName1(icon, self.default_icon)
-                    
-                    # Get command with fallback
-                    cmd = x.getExec() or ''
-                    
-                    # Load icon with error handling
-                    if os.path.isfile(iconfile):
-                        self.imgicon = QtGui.QPixmap(iconfile)
-                        if self.imgicon.isNull():
-                            self.imgicon = QtGui.QPixmap(self.default_icon)
-                    else:
-                        self.imgicon = QtGui.QPixmap(self.default_icon)
-                    
-                    # Apply grey filter if needed
-                    try:
-                        if (hasattr(Globals, 'greyicons') and Globals.greyicons and 
-                            not re.search(r'cdemotif-', iconfile or '')):
-                            self.imgicon = convertPixmap(self.imgicon, 1.1, 1, 0, 1.1)
-                    except Exception as e:
-                        print(f"Error applying grey filter: {e}")
-                    
-                    # Update properties
-                    self.command = cmd
-                    self.fileicon = iconfile
-                    
-                    # Update tooltip
-                    self.setToolTip((x.getName() or 'No name').strip())
-                    
-                    # Save layout
-                    try:
-                        self.parent().parent().parent().saveLayout()
-                    except Exception as e:
-                        print(f"Error saving layout: {e}")
-                        
-                except Exception as e:
-                    print(f"Error processing dropped file {filename}: {e}")
-                    # Set default values on error
-                    self.imgicon = QtGui.QPixmap(self.default_icon)
-                    self.command = ''
-                    self.fileicon = self.default_icon
-                    self.setToolTip('Error loading application')
-            
+                self.setDesktopEntry(filename)
             event.acceptProposedAction()
-            
         except Exception as e:
             print(f"Error in dropEvent: {e}")
             event.ignore()
+
+    def setDesktopEntry(self, filename):
+        """Make this button launch the app of .desktop file `filename` (a drop, or the
+        panel's Choose Application) and save the panel layout."""
+        self.desktopentrypath = filename
+        try:
+            # Load desktop entry
+            x = DesktopEntry.DesktopEntry(filename)
+
+            # Get icon with fallback
+            icon = x.getIcon() or ''
+            import QubesIcons
+            iconfile = (QubesIcons.override(icon, filename)
+                        or findIconFromName1(icon, self.default_icon))
+
+            # Get command with fallback
+            cmd = x.getExec() or ''
+
+            # Load icon with error handling
+            if os.path.isfile(iconfile):
+                self.imgicon = QtGui.QPixmap(iconfile)
+                if self.imgicon.isNull():
+                    self.imgicon = QtGui.QPixmap(self.default_icon)
+            else:
+                self.imgicon = QtGui.QPixmap(self.default_icon)
+
+            # Apply grey filter if needed
+            try:
+                if (hasattr(Globals, 'greyicons') and Globals.greyicons and
+                    not re.search(r'cdemotif-', iconfile or '') and
+                    not keepsColour(x, iconfile)):
+                    self.imgicon = convertPixmap(self.imgicon, 1.1, 1, 0, 1.1)
+            except Exception as e:
+                print(f"Error applying grey filter: {e}")
+
+            # Update properties
+            self.command = cmd
+            self.fileicon = iconfile
+
+            # Update tooltip
+            self.setToolTip((x.getName() or 'No name').strip())
+
+        except Exception as e:
+            print(f"Error processing desktop file {filename}: {e}")
+            # Set default values on error
+            self.imgicon = QtGui.QPixmap(self.default_icon)
+            self.command = ''
+            self.fileicon = self.default_icon
+            self.setToolTip('Error loading application')
+        self.update()
+        # Save layout
+        try:
+            self.parent().parent().parent().saveLayout()
+        except Exception as e:
+            print(f"Error saving layout: {e}")
+
     def mouseReleaseEvent(self, event):
         super(PicButtonCommandLauncher1, self).mouseReleaseEvent(event)
     def mousePressEvent(self,e):
@@ -413,6 +560,8 @@ class PicButtonClock(PicButtonCommandLauncher1):
         self.prevtime=None
         self.ms=0
     def runApp(self):
+        if self.runFavorite():
+            return
         self.desktopentrypath = resolve_calendar_button_desktop_entry(self.desktopentrypath)
         RunDesktopEntry(self.desktopentrypath)
     def mouseMoveEvent(self, e):
@@ -432,6 +581,7 @@ class PicButtonClock(PicButtonCommandLauncher1):
         #hier
         #size of iconclock is 43x43 so use this VVVVVVVVVVVVVVVVVVV  frac so that no scaling when panel is original size
         painter.drawPixmapCenter(event.rect(),self.imgclock.height()/61.0,Globals.IMG['iconclock'].img)
+        self.paintFavMark(painter)
         #for moving the button
         if self.displayArrows:
             painter.setOpacity(1)
@@ -479,6 +629,8 @@ class PicButtonDate(PicButtonCommandLauncher1):
         self.imgclock=Globals.IMG['icondate'].img
         #self.timeZoneOffset = 0
     def runApp(self):
+        if self.runFavorite():
+            return
         self.desktopentrypath = resolve_calendar_button_desktop_entry(self.desktopentrypath)
         RunDesktopEntry(self.desktopentrypath)
     def mouseMoveEvent(self, e):
@@ -516,6 +668,7 @@ class PicButtonDate(PicButtonCommandLauncher1):
         else: painter.setOpacity(1)
         #scaling such that original icon is displayed without scaling when panle eight =85
         painter.drawPixmapCenter(event.rect(),self.imgclock.height()/61.0,datepixmap)
+        self.paintFavMark(painter)
         #for moving the button l/r
         if self.displayArrows:
             painter.setOpacity(1)

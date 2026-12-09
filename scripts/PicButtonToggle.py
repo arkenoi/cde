@@ -57,6 +57,49 @@ class PicButtonWorkspace(PicButton):
           self.setChecked(True)
    def setWorkspaceNr(self,workspacenr):
        self.workspacenr=workspacenr
+   # hover: small schematic preview of the windows on this workspace
+   def enterEvent(self,e):
+       if not hasattr(self,'previewTimer'):
+           self.previewTimer=QtCore.QTimer(self); self.previewTimer.setSingleShot(True)
+           self.previewTimer.timeout.connect(self.showPreview)
+       self.previewTimer.start(1000)
+       super(PicButtonWorkspace,self).enterEvent(e)
+   def leaveEvent(self,e):
+       if hasattr(self,'previewTimer'): self.previewTimer.stop()
+       try:
+           import WorkspacePreview; WorkspacePreview.popup().hide()
+       except Exception: pass
+       super(PicButtonWorkspace,self).leaveEvent(e)
+   def mousePressEvent(self,e):
+       self.leaveEvent(e)
+       # clicking the workspace we are already on shows its window list
+       try:
+           import WorkspaceFuncs
+           self._wasCurrent = e.button()==QtCore.Qt.LeftButton and WorkspaceFuncs.getCurrentWorkspace()==self.workspacenr
+       except Exception:
+           self._wasCurrent = False
+       super(PicButtonWorkspace,self).mousePressEvent(e)
+   def mouseReleaseEvent(self,e):
+       super(PicButtonWorkspace,self).mouseReleaseEvent(e)
+       if getattr(self,'_wasCurrent',False) and self.rect().contains(e.pos()):
+           self._wasCurrent = False
+           try:
+               import WindowList
+               n=self.workspacenr
+               name=self.opts.workspacelabels[n] if n<len(self.opts.workspacelabels) else str(n)
+               col=Globals.colorshash['bg_color_'+str(self.opts.workspacecolors[n])]
+               WindowList.show_for(self, n-1, 5, name, col)
+           except Exception as ex:
+               print('window list: '+repr(ex))
+   def showPreview(self):
+       try:
+           import WorkspacePreview
+           n=self.workspacenr
+           name=self.opts.workspacelabels[n] if n<len(self.opts.workspacelabels) else str(n)
+           col=Globals.colorshash['bg_color_'+str(self.opts.workspacecolors[n])]
+           WorkspacePreview.popup().show_for(self,n-1,name,col)
+       except Exception as ex:
+           print('workspace preview: '+repr(ex))
    def paintEvent(self, event):
        if self.isChecked(): pixbgcur=Globals.IMG[self.filebgpressedtag].img
        else: pixbgcur=Globals.IMG[self.filebgtag].img

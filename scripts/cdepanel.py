@@ -141,6 +141,7 @@ import copy
 import time
 from VBox import VBox
 from Drawer import Drawer
+import Drawer as DrawerMod
 try:
     import sip
 except ImportError:
@@ -213,6 +214,9 @@ class CdePanel(QtWidgets.QWidget):
             # Add any cleanup code here
             # For example, saving state, closing files, etc.
             self.saveAll()
+            # hand tray icons back unmapped, so the next tray gets them cleanly
+            if getattr(self,'trayArea',None) is not None and self.trayArea.tray is not None:
+                self.trayArea.tray.release()
             logger.info("Cleanup completed successfully")
         except Exception as e:
             logger.error(f"Error during cleanup: {e}", exc_info=True)
@@ -232,21 +236,27 @@ class CdePanel(QtWidgets.QWidget):
         defaultopts.sharp=2
         defaultopts.ncolors=8
         defaultopts.nworkspaces=6
+        defaultopts.systray=False
+        defaultopts.panelsticky=False
+        defaultopts.perfmeterStyle='graph'
+        defaultopts.perfmeterCommand='~/.local/share/cde-qubes/qubes-top/cde-qubes-top'
         defaultopts.panelcolor=5
         defaultopts.workspacecolors=[0, 8, 5, 6, 7, 2, 2, 2, 2, 2, 2]
         defaultopts.workspacelabels=['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven']
+        defaultopts.workspacefavorites={}   # {workspace nr: [qube names]}, WorkspaceMenu.py
         defaultopts.internalborderwidth=3
         defaultopts.internaltitleheight=22
-        defaultopts.lockbuttoncommand='xflock4'
+        defaultopts.lockbuttoncommand='xfce4-screensaver-command --lock'   # xflock4 does not lock in Qubes dom0
         defaultopts.exitbuttoncommand='xfce4-session-logout'
         #the backdrops are only used in ThemeXfce.py. But leave here for now, to have all settings in one place
-        defaultopts.workspacebackdrops=['Gradient', 'Paver', 'Gradient', 'WaterDrops', 'Gradient', 'Gradient', 'Gradient', 'Gradient']
+        defaultopts.workspacebackdrops=['Gradient']*11
         defaultopts.themeGtk=True
         defaultopts.themeBackdrops='xfce'
+        defaultopts.workspacelogos=[True]*11   # Qubes logo on each workspace's wallpaper (QubesWallpaper.py)
         defaultopts.themeWindecs='xfce'
-        defaultopts.font='DejaVu Serif'
-        defaultopts.fontStyle='Book'
-        defaultopts.fontSize=14
+        defaultopts.font='Charis SIL'
+        defaultopts.fontStyle='Regular'
+        defaultopts.fontSize=13
         defaultopts.workspacebuttonfontsize=12
         defaultopts.titlefontfactor=.65
         defaultopts.fontantialias=True
@@ -338,6 +348,10 @@ class CdePanel(QtWidgets.QWidget):
         self.workspaceButtonTimer=QtCore.QTimer()
         self.workspaceButtonTimer.timeout.connect(self.updateWorkspaceButtons)
         self.workspaceButtonTimer.start(100)
+        # favorite qubes (Favorites.py): qube details once qubesd answers, then the
+        # file manager / terminal / browser / calendar buttons follow the workspace
+        self.favLoadTries=0
+        QtCore.QTimer.singleShot(1000, self.loadFavorites)
         #STORE EXECUTABLE NAME IN GLOBALS  TO BE ABLE TO SET ALL WINDOWS STICKY
         #NOTE: by default pyinstaller removes the .py when making the executable, but __file__ still has the .py
         #so ..: so... um...yes... hack  I set 'cdepanel' manually in 'make_pyinstaller'
@@ -567,11 +581,15 @@ class CdePanel(QtWidgets.QWidget):
                 if len(x)==0:
                     continue
                 if x[0]==b'workspacebuttons' or x[0]=='workspacebuttons':
+                    if getattr(self.opts,'systray',False): self.insertSysTray(self.opts)
                     self.insertLeftPagerSpacer(self.opts)
                     self.insertLockButton(self.opts)
                     self.insertWorkspaceButtons(self.opts)
                     self.insertExitButton(self.opts)
                     self.insertRightPagerSpacer(self.opts)
+                    continue
+                if x[0]=='perfmeter':
+                    self.insertPerfMeter(self.opts)
                     continue
                 if len(x) < 3:
                     print('WARNING: layout line has fewer than 3 fields: '+repr(l))
@@ -675,6 +693,8 @@ class CdePanel(QtWidgets.QWidget):
                 #workspacebut
                 if c.isLeftPagerSpacer: 
                     buttontype='workspacebuttons'
+                elif getattr(c,'isPerfMeter',False):
+                    buttontype='perfmeter'
                 #launcher/clock/date
                 elif c.findChildren(PicButtonCommandLauncher1):
                     if c.isComboButton: buttontype='launcher'
@@ -708,6 +728,36 @@ class CdePanel(QtWidgets.QWidget):
             for i in self.workspaceButtonList:
                 if currentworkspace==i.workspacenr: i.setChecked(True)
                 else: i.setChecked(False)
+            self.closeFavoriteDrawers()     # they listed the previous workspace's qubes
+            self.applyFavorites(currentworkspace)
+
+    # FAVORITE QUBES (Favorites.py, WorkspaceMenu.py) ###################################
+    def loadFavorites(self):
+        import Favorites
+        names=Favorites.all_favorite_names(self.opts)
+        if names and not Favorites.load(names):
+            self.favLoadTries+=1
+            if self.favLoadTries<=30:          # qubesd may still be starting (login)
+                QtCore.QTimer.singleShot(10000, self.loadFavorites)
+            return
+        self.applyFavorites()
+    def favoritesChanged(self):
+        """The workspace menu changed a workspace's favorites."""
+        import Favorites
+        Favorites.load(Favorites.all_favorite_names(self.opts))
+        self.closeFavoriteDrawers()
+        self.applyFavorites()
+    def applyFavorites(self, ws=None):
+        """Mark and tooltip of the buttons that follow the workspace's primary qube."""
+        if ws is None:
+            ws=WorkspaceFuncs.getCurrentWorkspace()
+        for b in self.findChildren(PicButtonCommandLauncher1):
+            if getattr(b,'favKind',None):
+                b.refreshFavorite(ws)
+    def closeFavoriteDrawers(self):
+        for d in Drawer.instancelist[:]:
+            if getattr(d,'favRole',None):
+                self.closeDrawer(d)
 
     #display cdepanel on all virtual workspaces.(sticky)  called by timer, only from main panel
     #need to call this from timer, because program doesnt appear in windowlist until ... x sec after start
@@ -793,6 +843,7 @@ class CdePanel(QtWidgets.QWidget):
     background-color:   {bg_menu};
     border-style:       solid;
     padding:        2px;
+    padding-right:  18px;
     color:          {fg_menu};
     border-width:       1px;
         }}
@@ -806,6 +857,7 @@ class CdePanel(QtWidgets.QWidget):
     color:          {fg_menu};
     border-style:       solid;
     padding:        2px;
+    padding-right:  18px;
     border-width:       1px;
         }}
 
@@ -1012,31 +1064,50 @@ class CdePanel(QtWidgets.QWidget):
         #display different menus for different buttons, always display 'configure panel'
         b=self.childAt(event.pos())#these are picbuttons of various kinds
         quitpanel=restartpanel=pickdrawerfile=deletebutton=insertbutton=0
-        reposition=helpme=clearbutton=movebutton=deletedrawer=newdrawer=minimize=0
+        reposition=helpme=clearbutton=movebutton=deletedrawer=newdrawer=minimize=installicon=0
+        chooser=[]
         menu = QtWidgets.QMenu(self)
+        # a button's menu has that button's items; Restart/Quit only on the panel itself
+        # (its handles, borders and background, and the handle's panel menu)
         #self.positionBottomCenter()
-        if b.isLauncher:
+        if getattr(b,'isWorkspaceButton',False):
+            # workspace button: its name, colour and favorite qubes (WorkspaceMenu.py)
+            import WorkspaceMenu
+            WorkspaceMenu.add_items(menu,self,b.workspacenr)
+            menu.addSeparator()
+            configure = menu.addAction('Settings')
+            helpme = menu.addAction('Help')
+        elif getattr(b,'isLauncher',False):
             vbox=b.parent()
-            restartpanel = menu.addAction('Restart')
-            quitpanel = menu.addAction('Quit')
-            menu.addSeparator()
-            configure = menu.addAction('Settings')
-            helpme = menu.addAction('Help')
-            menu.addSeparator()
-            deletebutton = menu.addAction('Delete button')
+            if hasattr(b,'setDesktopEntry'):
+                # pick this button's app from the Qubes menus (filled when first opened)
+                choose = menu.addMenu('Choose Application')
+                def fill(choose=choose):
+                    if not chooser:
+                        import QubesMenu
+                        chooser.extend(QubesMenu.chooser_menus(choose))
+                choose.aboutToShow.connect(fill)
+                menu.addSeparator()
             insertbutton= menu.addAction('New')
-            clearbutton = menu.addAction('Show empty')
             movebutton = menu.addAction('Move')
-        elif b.isDrawer:
-            restartpanel = menu.addAction('Restart')
-            quitpanel = menu.addAction('Quit')
+            clearbutton = menu.addAction('Show empty')
+            deletebutton = menu.addAction('Delete button')
             menu.addSeparator()
             configure = menu.addAction('Settings')
             helpme = menu.addAction('Help')
-            menu.addSeparator()
+        elif getattr(b,'isDrawer',False):
             deletedrawer= menu.addAction('Hide drawer')
             pickdrawerfile = menu.addAction('Pick drawer file')
             newdrawer = menu.addAction('New drawer')
+            dfile=getattr(b,'drawerfile',None)     # empty arrows have none
+            if dfile and os.path.isfile(dfile):
+                menu.addSeparator()
+                hasslot=self.drawerHasInstallIcon(dfile)
+                installicon=menu.addAction('Remove Install Icon' if hasslot else 'Add Install Icon')
+                installicon.setEnabled(hasslot or os.path.isfile(DrawerMod.INSTALL_ICON))
+            menu.addSeparator()
+            configure = menu.addAction('Settings')
+            helpme = menu.addAction('Help')
         else:
             restartpanel = menu.addAction('Restart')
             quitpanel = menu.addAction('Quit')
@@ -1047,14 +1118,20 @@ class CdePanel(QtWidgets.QWidget):
             configure = menu.addAction('Settings')
             helpme = menu.addAction('Help')
         action = menu.exec_(self.mapToGlobal(event.pos()))
+        picked = action.property('desktop') if (chooser and action is not None) else None
+        menu.deleteLater()   # with it the Choose Application tree (a menu per qube)
+        if picked:
+            # only the Choose Application entries carry a .desktop file
+            b.setDesktopEntry(picked)
+            return
         if action == minimize:
             self.minimizePanel()
         if action == reposition:
             self.positionBottomCenter()
         if action == restartpanel:
-            restartPanel()
+            self._releaseTray(); restartPanel()
         if action == quitpanel:
-            exitProgram()
+            self._releaseTray(); exitProgram()
         if action == helpme:
             self.openHelpDialog()
         if action == configure:
@@ -1069,6 +1146,8 @@ class CdePanel(QtWidgets.QWidget):
             self.moveComboButton(vbox)
         if action == deletedrawer:
             self.deleteDrawerButton(b)
+        if action == installicon:
+            self.setDrawerInstallIcon(b.drawerfile, not self.drawerHasInstallIcon(b.drawerfile))
         if action == newdrawer:
             self.newDrawerButton(b,self.newDrawerFile())
             #self.newDrawerButton(b)
@@ -1077,10 +1156,165 @@ class CdePanel(QtWidgets.QWidget):
             if picked:
                 self.newDrawerButton(b,picked)
 
+    # top-right button: collapse to a thin strip at the bottom edge with the tray as a
+    # one-row bump in the middle (PanelStrip.py); its right end restores the panel
     def minimizePanel(self):
+        if getattr(self,'_folding',False): return
+        self._peek=False
         self.closeAllDrawers()
-        self.showMinimized()
-        QtCore.QTimer.singleShot(2000, self.restorePanel)
+        from PanelStrip import PanelStrip, FoldOverlay
+        if getattr(self,'strip',None) is None:
+            self.strip=PanelStrip(self)
+            tray=self.trayArea.tray if getattr(self,'trayArea',None) is not None else None
+            if tray is not None:
+                tray.changed.connect(lambda: self.strip.isVisible() and not getattr(self,'_folding',False) and self.strip.relayout())
+        # fold: the panel (a snapshot with its frame intact) folds down into the strip,
+        # then the tray bump slides up out of it
+        self._foldpm=self._grabPanel()
+        ov=self._overlay()
+        ov.setup(self._foldpm,self._topBorder(),self.x(),self.y()+self.height())
+        ov.setH(self.height()); ov.show()
+        self.hide()
+        self._foldAnim(ov.setH,self.height(),PanelStrip.STRIP,self._finishFold,180)
+
+    def _overlay(self):
+        from PanelStrip import FoldOverlay
+        if getattr(self,'_foldov',None) is None:
+            self._foldov=FoldOverlay()
+        return self._foldov
+
+    def _topBorder(self):
+        try: return max(1,int(Globals.IMG['bordertopsquareunfocussed'].img.height()*Globals.scalefactor))
+        except Exception: return 4
+
+    def _grabPanel(self):
+        # from the screen, so the tray icons (other programs' windows) are in it
+        pm=QtWidgets.QApplication.primaryScreen().grabWindow(int(self.winId()))
+        if pm.isNull() or pm.width()!=self.width() or pm.height()!=self.height():
+            pm=self.grab()
+        return pm
+
+    def _foldAnim(self,stepfn,start,end,done,ms):
+        self._folding=True
+        anim=QtCore.QVariantAnimation(self)
+        anim.setStartValue(float(start)); anim.setEndValue(float(end)); anim.setDuration(ms)
+        anim.setEasingCurve(QtCore.QEasingCurve.InOutQuad)
+        anim.valueChanged.connect(lambda v: stepfn(v))
+        def fin():
+            self._folding=False
+            done()
+        anim.finished.connect(fin)
+        self._foldanim=anim
+        anim.start()
+
+    def _finishFold(self):
+        tray=self.trayArea.tray if getattr(self,'trayArea',None) is not None else None
+        self.strip.relayout()
+        if tray is not None:
+            tray.move_to(self.strip)
+            self.strip.relayout()
+        h=self.strip.bumpHeight()
+        if h: self.strip.setRise(0)
+        self.strip.show()
+        self._overlay().hide()
+        QtCore.QTimer.singleShot(500,partial(WorkspaceFuncs.setWindowSticky,Globals.EXECUTABLE))
+        if h:
+            self._foldAnim(self.strip.setRise,0,h,self.strip.relayout,120)
+
+    def restoreFromStrip(self,peek=False):
+        if getattr(self,'_folding',False): return
+        if getattr(self,'strip',None) is None or not self.strip.isVisible(): return
+        # peek (hover): fold back on its own once the pointer has left the panel
+        self._peek=peek
+        strip=getattr(self,'strip',None)
+        h=strip.bumpHeight() if strip is not None and strip.isVisible() else 0
+        # unfold: the bump slides down into the strip, then the panel unfolds out of it
+        if h:
+            self._foldAnim(strip.setRise,h,0,self._finishUnfold,120)
+        else:
+            self._finishUnfold()
+
+    def _finishUnfold(self):
+        from PanelStrip import PanelStrip
+        tray=self.trayArea.tray if getattr(self,'trayArea',None) is not None else None
+        if tray is not None:
+            tray.move_to(self.trayArea)
+            self.trayArea.relayout()
+        self.hbox.calcSetLayout()
+        self.adjustWidthToMainWidget()
+        self.positionBottomCenter()
+        pm=getattr(self,'_foldpm',None)
+        if pm is None or pm.width()!=self.width() or pm.height()!=self.height():
+            pm=self.grab()          # panel changed size meanwhile: Qt's own rendering
+        ov=self._overlay()
+        ov.setup(pm,self._topBorder(),self.x(),self.y()+self.height())
+        ov.setH(PanelStrip.STRIP); ov.show()
+        if getattr(self,'strip',None) is not None:
+            self.strip.hide()
+        def done():
+            self.restorePanel()
+            if getattr(self,'_peek',False) and not getattr(self.opts,'panelsticky',False):
+                self._peekOut=0
+                if getattr(self,'_peekTimer',None) is None:
+                    self._peekTimer=QtCore.QTimer(self)
+                    self._peekTimer.timeout.connect(self._peekCheck)
+                self._peekTimer.start(300)
+            if tray is not None:
+                self.trayArea.relayout()
+            QtCore.QTimer.singleShot(50,ov.hide)
+            QtCore.QTimer.singleShot(500,partial(WorkspaceFuncs.setWindowSticky,Globals.EXECUTABLE))
+        self._foldAnim(ov.setH,PanelStrip.STRIP,self.height(),done,180)
+
+    def _peekCheck(self):
+        """While peeking: fold back after ~10 s with the pointer outside the panel and its
+        drawers, and no menu open."""
+        if not getattr(self,'_peek',False) or not self.isVisible() or getattr(self.opts,'panelsticky',False):
+            self._peek=False
+            self._peekTimer.stop(); return
+        if getattr(self,'_folding',False) or QtWidgets.QApplication.activePopupWidget() is not None:
+            self._peekOut=0; return
+        pos=QtGui.QCursor.pos()
+        inside=self.frameGeometry().adjusted(0,-6,0,0).contains(pos) or \
+            any(d.isVisible() and d.frameGeometry().contains(pos) for d in Drawer.instancelist)
+        self._peekOut=0 if inside else self._peekOut+1
+        if self._peekOut>=34:        # ~10 s outside
+            self._peekTimer.stop()
+            self.minimizePanel()
+
+    def _releaseTray(self):
+        if getattr(self,'trayArea',None) is not None and self.trayArea.tray is not None:
+            self.trayArea.tray.release()
+
+    # top-left button (and the strip's left end): the panel's window menu, CDE style
+    def showPanelMenu(self,pos=None,above=False):
+        menu=QtWidgets.QMenu(self)
+        minimized=getattr(self,'strip',None) is not None and self.strip.isVisible()
+        toggle=menu.addAction('Restore' if minimized else 'Minimize')
+        windows=menu.addAction('Window List...')
+        menu.addSeparator()
+        configure=menu.addAction('Settings...')
+        helpme=menu.addAction('Help')
+        menu.addSeparator()
+        restart=menu.addAction('Restart Panel')
+        quitp=menu.addAction('Quit Panel')
+        if pos is None:
+            pos=QtGui.QCursor.pos()
+        if above:
+            pos=QtCore.QPoint(pos.x(),pos.y()-menu.sizeHint().height())
+        action=menu.exec_(pos)
+        menu.deleteLater()
+        if action==toggle:
+            self.restoreFromStrip() if minimized else self.minimizePanel()
+        elif action==windows:
+            self.showWindowList()
+        elif action==configure:
+            self.openConfigDialog()
+        elif action==helpme:
+            self.openHelpDialog()
+        elif action==restart:
+            self._releaseTray(); restartPanel()
+        elif action==quitp:
+            self._releaseTray(); exitProgram()
 
     def restorePanel(self):
         self.showNormal()
@@ -1121,6 +1355,7 @@ class CdePanel(QtWidgets.QWidget):
         b.fileicon=''
         b.update()
         b.setToolTip('')
+        self.saveAll()
     def deleteDrawerButton(self,b):
         bnew = PicButtonToggle('drawerbuttonempty','drawerbuttonempty','empty',self.opts,b.parent())
         bnew.isDrawer=True
@@ -1174,6 +1409,12 @@ class CdePanel(QtWidgets.QWidget):
         C=self.hbox.children()
         #new combobutton was pasted at end (N-1)
         cn=C[len(C)-1]
+        # the panel's buttons are native X windows (the tray makes them so). A new one
+        # must get the same format as its neighbours: a translucent one created now gets
+        # a 32-bit window among 24-bit ones, which shows stale pixels, not its contents
+        wh=vbox.windowHandle()
+        if wh is not None:
+            cn.setAttribute(QtCore.Qt.WA_TranslucentBackground,wh.format().hasAlpha())
         cn.show()
         #index after of the vbox that was right clicked on
         ix=C.index(vbox)+1
@@ -1192,6 +1433,7 @@ class CdePanel(QtWidgets.QWidget):
         self.positionBottomCenter()
         self.rescaleDrawers()
         self.positionDrawers()
+        self.saveAll()   # New / Delete / Move (debounced; Restart/Quit flush it)
 
     def mouseMoveEvent(self, event):
         #moveComboButton has started
@@ -1249,8 +1491,32 @@ class CdePanel(QtWidgets.QWidget):
         #b.parent().drawerfile=drawerfile
         #self.saveLayout()
     #hiery debug this
+    # the drawer's "Install Icon" drop slot (Drawer.INSTALL_ICON), on or off; an open
+    # drawer is changed live (it rewrites its file when it closes), a closed one in its file
+    def drawerHasInstallIcon(self,drawerfile):
+        for d in Drawer.instancelist:
+            if d.drawerfile==drawerfile:
+                return d.hasInstallIcon()
+        try:
+            with open(drawerfile,encoding='utf-8') as f:
+                return any(DrawerMod.isInstallIcon(l.strip()) for l in f)
+        except OSError:
+            return False
+    def setDrawerInstallIcon(self,drawerfile,on):
+        for d in Drawer.instancelist:
+            if d.drawerfile==drawerfile:
+                d.setInstallIcon(on)
+                return
+        try:
+            with open(drawerfile,encoding='utf-8') as f:
+                lines=[l.strip() for l in f if l.strip() and not DrawerMod.isInstallIcon(l.strip())]
+            if on:
+                lines.append(DrawerMod.INSTALL_ICON)
+            with open(drawerfile,'w',encoding='utf-8') as f:
+                f.write(''.join(l+'\n' for l in lines))
+        except OSError as e:
+            print('drawer file '+drawerfile+': '+str(e))
     def newDrawerFile(self):
-        appmanager=findAppBrowser()
         drawerdir=Globals.drawerdir
         #was: ls -v {drawerdir}/Drawer*  then touch the next number. Now pure
         #Python: highest existing DrawerN + 1 (also fixes the crash when none exist).
@@ -1310,11 +1576,29 @@ class CdePanel(QtWidgets.QWidget):
        self.vbox.setToolTip('Try ctrl- and shift-mousewheel')
        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
        b = PicButton('handlerightbutton','handlerightbutton','empty',opts,self.vbox)
+       b.setToolTip('Minimize the panel to a strip')
        b.clicked.connect(self.minimizePanel)
        b = PicButton('handlerightmiddle','handlerightmiddle','empty',opts,self.vbox)
        b.clicked.connect(self.showWindowList)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
        self.vbox.initAfterFilling()
+    # system tray matrix left of the workspace buttons (opts.systray)
+    def insertSysTray(self,opts):
+       from SysTray import TrayArea
+       self.vbox = VBox(self.hbox)
+       self.vbox.isSysTray=True
+       b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
+       self.trayArea = TrayArea(opts,self,self.vbox)
+       b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
+       self.vbox.initAfterFilling()
+       QtCore.QTimer.singleShot(500,self.trayArea.start)
+    def trayResized(self):
+       self.trayArea.parent().reScaleAndPosition()
+       self.hbox.initAfterFilling()
+       self.adjustWidthToMainWidget()
+       self.positionBottomCenter()
+       self.positionDrawers()
+       self.trayArea.relayout()
     def insertLeftPagerSpacer(self,opts):
        self.vbox = VBox(self.hbox)
        self.vbox.isLeftPagerSpacer=True
@@ -1336,6 +1620,8 @@ class CdePanel(QtWidgets.QWidget):
        self.vbox.setToolTip('Ctrl-Mousewheel:resize, Shift-Mousewheel: sharpen ')
        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
        b = PicButton('handleleftbutton','handleleftbutton','empty',opts,self.vbox)
+       b.setToolTip('Panel menu')
+       b.clicked.connect(lambda _=False, btn=b: self.showPanelMenu(btn.mapToGlobal(QtCore.QPoint(0,0)),above=True))
        b = PicButton('handleleftmiddle','handleleftmiddle','empty',opts,self.vbox)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
        self.vbox.initAfterFilling()
@@ -1355,17 +1641,29 @@ class CdePanel(QtWidgets.QWidget):
        self.vbox = VBox(self.hbox)
        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
        b = PicButtonCommand('lockwithbg','lockwithbgpressed','',self.opts.lockbuttoncommand,opts,self.vbox)
-       b = PicButton('lockbottom','lockbottom','empty',opts,self.vbox)
+       from PanelStrip import PinButton
+       self.pinButton = PinButton(self,opts,self.vbox)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
        self.vbox.initAfterFilling()
     def insertExitButton(self,opts):
        self.vbox = VBox(self.hbox)
        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
        #b = PicButtonCommand('hddlight','hddlight','empty','',opts,self.vbox)
-       b = PicButtonBlink(Globals.blinkerList,'hddlight','hddlighthi',opts,self.vbox)
-       b = PicButtonCommand('exitbutton','exitbuttonpressed','',self.opts.exitbuttoncommand,opts,self.vbox)
+       # mirrors the lock/pin column left of the pager (PagerColumn.py): keyboard flag
+       # level with the lock, EXIT with the pin, the busy light just above EXIT
+       import PagerColumn
+       busy = PagerColumn.BusyCell(Globals.blinkerList,'hddlightempty','hddlightempty',opts,self.vbox)
+       exitb = ExitButton('exitbutton','exitbuttonpressed','',self.opts.exitbuttoncommand,opts,self.vbox)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
        self.vbox.initAfterFilling()
+       flag = None
+       if getattr(self.opts,'kbdflag',True):
+           try:
+               import KbdLayout
+               flag = self.kbdFlag = KbdLayout.KbdFlag(self,self.vbox)
+           except Exception as ex:
+               print('keyboard flag: '+repr(ex))
+       self.pagerColumn = PagerColumn.Column(self.vbox,busy,exitb,flag)
 
     def insertComboButton(self,opts,desktopentrypath,drawerfile):
         #b = PicButtonToggle('drawerbuttonempty','drawerbuttonempty','empty',opts,self.vbox)
@@ -1392,6 +1690,7 @@ class CdePanel(QtWidgets.QWidget):
         #LAUNCHER WITH ICON:
         b = PicButtonCommandLauncher1('launcher','launcherpressed',desktopentrypath,opts,self.vbox)
         b.isLauncher=True
+        b.favKind='launcher'      # file manager / terminal / browser follow favorite qubes
         #bottom edge:
         b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
         self.vbox.initAfterFilling()
@@ -1429,6 +1728,7 @@ class CdePanel(QtWidgets.QWidget):
         b = PicButtonDate('launcher','launcherpressed',desktopentrypath,opts,self.vbox)
 
         b.isLauncher=True
+        b.favKind='date'
         b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
         self.vbox.initAfterFilling()
 
@@ -1467,6 +1767,30 @@ class CdePanel(QtWidgets.QWidget):
         b = PicButtonClock('launcher','launcherpressed',desktopentrypath,opts,self.vbox)
 
         b.isLauncher=True
+        b.favKind='clock'
+        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
+        self.vbox.initAfterFilling()
+
+    # CPU meter: the busiest qube right now (xentop), click opens Qubes Top (PerfMeter.py)
+    def insertPerfMeter(self,opts):
+        from PerfMeter import PerfMeter
+        self.vbox = VBox(self.hbox)
+        self.vbox.isPerfMeter=True
+        vbox=self.vbox
+        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
+        # inert slot above the meter: the layout keeps no drawer for it ('perfmeter NOAPP NODRAWER')
+        b = PicButton('drawerbuttonempty','drawerbuttonempty','empty',opts,self.vbox)
+        cmd=os.path.expanduser(getattr(opts,'perfmeterCommand','') or '')
+        meter = PerfMeter('launcher','launcherpressed',opts,self.vbox,
+                          launch_cmd=[cmd] if cmd and os.path.isfile(cmd) else [])
+        meter.on_style_changed = lambda style: self.saveAll()
+        def more(menu, vbox=vbox):
+            remove=menu.addAction('Remove from Panel')
+            remove.triggered.connect(lambda: (meter.shutdown(), self.deleteComboButton(vbox),
+                                              vbox.deleteLater(), self.saveAll()))
+            menu.addAction('Panel Settings...').triggered.connect(self.openConfigDialog)
+        meter.on_context_menu = more
+        self.perfMeter = meter
         b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
         self.vbox.initAfterFilling()
 
@@ -1524,7 +1848,16 @@ class CdePanel(QtWidgets.QWidget):
         #self.drawer = Drawer(b.drawerfile,self.opts) #b remembers the drawerfile corresponding to drawer that it opened
         #NOTE: ADDED 'SELF' HERE NOT FOR PARENTING, BUT BECAUSE DRAWER NEEDS REFERENCE TO MAIN WINDOW
         #'SELF' HERE IS NOT PASSED TO INIT OF QT SUPERCLASS
-        self.drawer = Drawer(b.drawerfile,self.opts,self) #b remembers the drawerfile corresponding to drawer that it opened
+        # the drawer of a file manager / terminal / browser / calendar button lists the
+        # workspace's favorite qubes' apps on top (Favorites.py)
+        role=like=None
+        for l in b.parent().findChildren(PicButtonCommandLauncher1):
+            role=l.favRole
+            if role:
+                import Favorites
+                like=Favorites.like_name(l.desktopentrypath)
+                break
+        self.drawer = Drawer(b.drawerfile,self.opts,self,favRole=role,favLike=like) #b remembers the drawerfile corresponding to drawer that it opened
         #self.drawer = Drawer(b.drawerfile,self.opts,self) #dit kan niet dan gaat ie hem parenten
         #store reference to button that was pressed into the drawer object for later reference 
         self.drawer.originatingbutton=b
@@ -1702,6 +2035,17 @@ class CdePanel(QtWidgets.QWidget):
 
     #see WorkspaceFuncs.py: Run
     def updateBlinkerList(self):
+        # busy light: also stop for launches whose process has ended (in Qubes a qube
+        # app's window belongs to the GUI daemon, never to the launched qvm-run), and
+        # never blink longer than 30 s
+        import time
+        now=time.time()
+        started=Globals.__dict__.setdefault('blinkerStarted',{})
+        for pid in list(Globals.blinkerList):
+            if not isinstance(pid,int): continue
+            started.setdefault(pid,now)
+            if now-started[pid]>30 or not os.path.exists('/proc/%d' % pid):
+                Globals.blinkerList.remove(pid); started.pop(pid,None)
         wins = ewmh.getClientList()
         #print('-----------------')
         #print(Globals.blinkerList)
@@ -1802,11 +2146,9 @@ Please do 'sudo apt install libgtk-3-0-dbg' or look it up in your package manage
  Without this package you may not be able to start apps by clicking the front panel.
         """
     if not cmdExists('orage'):
-        errormessages+="""
-Note: 'orage' calendar app not found. The panel will try to use the system's default calendar application /'
-when the calendar icon is clicked. You can also install 'orage' or drag any application onto the calendar /
-icon to set a custom calendar application.
-        """
+        # not worth a dialog at every start: the calendar button falls back to another
+        # calendar app (PicButtonCommand.resolve_calendar_button_desktop_entry)
+        print("Note: 'orage' not found; the calendar button uses another calendar app.")
 
     print(errormessages)
 
@@ -1816,6 +2158,8 @@ icon to set a custom calendar application.
     if hasattr(app, 'setDesktopFileName'):
         app.setDesktopFileName('cdepanel')
     app.setStyle("Gtk+") #app.setStyle("cde")
+    import PopupKeys
+    PopupKeys.install(app)   # Xfce shortcuts keep working while a panel menu is open
     #checks for required external progs
     if errormessages:
         showErrorMessageBox(errormessages)
