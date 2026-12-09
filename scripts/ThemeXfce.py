@@ -24,6 +24,7 @@ XFCE Theme Module
 This module provides XFCE-specific theming functionality.
 """
 
+import threading
 import os
 import shutil
 import subprocess
@@ -70,11 +71,15 @@ class XfceTheme(BaseTheme):
                     self.logger.error(f"Failed to copy theme files: {e}")
                     return False
             
-            # Create a symlink for the theme
+            # Create a symlink for the theme (used to force GTK reloads); only
+            # needed when the panel manages the GTK theme
             theme_link = os.path.normpath(os.path.join(home_dot_themes, 'cdetheme1'))
-            if os.path.lexists(theme_link):
+            if getattr(self.opts, 'themeGtk', True):
+                if os.path.lexists(theme_link):
+                    os.remove(theme_link)
+                os.symlink(Globals.themedir, theme_link)
+            elif os.path.islink(theme_link):
                 os.remove(theme_link)
-            os.symlink(Globals.themedir, theme_link)
         
         self.initialized = True
         return True
@@ -101,13 +106,16 @@ class XfceTheme(BaseTheme):
                 pass
                 
             try:
-                # Set backdrop for the current workspace with correct image style
-                backdropsrc=self.opts.workspacebackdrops[current_workspace]
-                style=ThemeBackdrops.imageStyleForBackdrop(backdropsrc)
-                ThemeBackdrops.setXfBackdrop(current_workspace,style)
-                self.logger.info(f"Applied backdrop to workspace {current_workspace} (style={style})")
+                # every workspace: a colour change can be for one we are not on
+                ThemeBackdrops.setAllXfBackdrops(self.opts)
+                self.logger.info("Applied backdrops to all workspaces")
             except Exception as e:
-                self.logger.error(f"Failed to apply backdrop to workspace {current_workspace}: {e}")
+                self.logger.error(f"Failed to apply all backdrops ({e}); current workspace only")
+                try:
+                    style=ThemeBackdrops.styleForWorkspace(self.opts,current_workspace)
+                    ThemeBackdrops.setXfBackdrop(current_workspace,style)
+                except Exception as e2:
+                    self.logger.error(f"Failed to apply backdrop to workspace {current_workspace}: {e2}")
         
         # Update window decorations if enabled
         if self.opts.themeWindecs == 'xfce':
@@ -118,6 +126,10 @@ class XfceTheme(BaseTheme):
         if self.opts.themeGtk:
             self.logger.info("Updating GTK theme")
             self._update_gtk_theme()
+        elif self.opts.themeWindecs != 'xfce' and getattr(self.opts, 'paletteFrames', True):
+            # no GTK sync: dom0 frames still take the palette's hue, at the lightness
+            # of the session's own GTK theme
+            self._update_palette_frames(gtk_theme=None)
         
         return True
     
@@ -174,14 +186,17 @@ class XfceTheme(BaseTheme):
     
     def apply_font_settings(self):
         """Apply font settings in XFCE"""
-        self.logger.info("Applying XFCE font settings")
-        # Set the default font
-        cmd = [
-            'xfconf-query', '-c', 'xsettings',
-            '-p', '/Gtk/FontName',
-            '-s', 'Sans 10'
-        ]
-        success, _ = self.run_command(cmd)
+        # Desktop default font follows the panel font (used by Qt apps and anything
+        # the theme CSS doesn't style). px -> pt at 96 dpi. Antialiasing/hinting
+        # stay the user's own.
+        try:
+            pt = max(6, round(int(Globals.fontSize) * 0.75))
+        except Exception:
+            pt = 10
+        name = "{} {}".format(Globals.font, pt)
+        self.logger.info(f"Setting desktop default font: {name}")
+        success, _ = self.run_command(['xfconf-query', '-c', 'xsettings', '-p', '/Gtk/FontName',
+                                       '-n', '-t', 'string', '-s', name])
         return success
     
     def _update_window_decorations(self):
@@ -205,6 +220,39 @@ class XfceTheme(BaseTheme):
             self.logger.error(f"Failed to update window decorations: {e}")
             return False
     
+    _frames_lock = threading.Lock()
+    _frames_pending = None
+
+    def _update_palette_frames(self, gtk_theme='current'):
+        """Recolour dom0's window frames in a background thread (it runs a GTK helper and
+        xfconf-query; never block the panel). Bursts of palette changes coalesce."""
+        if gtk_theme == 'current':
+            gtk_theme = self.cur_theme
+        job = (dict(Globals.colorshash), getattr(self.opts, 'xfwmBase', None) or 'Mofit', gtk_theme)
+        cls = type(self)
+        cls._frames_pending = job
+        if not cls._frames_lock.acquire(blocking=False):
+            return                      # the running worker picks up the newest job
+        def worker():
+            try:
+                while True:
+                    job = cls._frames_pending
+                    cls._frames_pending = None
+                    if job is None:
+                        break
+                    colors, base, gtk_theme = job
+                    try:
+                        import XfwmPalette
+                        name = XfwmPalette.apply(colors, base, gtk_theme)
+                        self.logger.info(f"dom0 window frames: {name or 'unchanged'}")
+                    except Exception as e:
+                        self.logger.error(f"dom0 window frames failed: {e}")
+            finally:
+                cls._frames_lock.release()
+                if cls._frames_pending is not None:
+                    self._update_palette_frames()
+        threading.Thread(target=worker, daemon=True).start()
+
     def _update_gtk_theme(self):
         """Update GTK theme settings: regenerate color files, update images, toggle theme to force reload"""
         try:
@@ -224,9 +272,26 @@ class XfceTheme(BaseTheme):
             if os.path.isdir(os.path.dirname(gtk4colorsfile)):
                 ThemeGtk.gengtk4css(gtk4colorsfile, self.opts)
             
+            # Qt 6 palette matching the GTK colours (used via QT_GUI_GTK_JSON, see ~/.xprofile)
+            try:
+                import QtPalette
+                QtPalette.write(os.path.join(Globals.themedir, 'gtk-3.20', 'cdecolors.css'),
+                                os.path.expanduser('~/.config/cde-qubes/qt-palette.json'))
+            except Exception as e:
+                self.logger.error(f"Failed to write Qt palette: {e}")
+
             # Update GTK2 pixmap-engine images with current palette colors
             ThemeGtk.updateThemeImages(self.opts)
             
+            # a running xfwm4 keeps the gtk.css it started with: keep a copy of it for the
+            # dom0 frame colours before it is rewritten (XfwmPalette.note_wm_css)
+            if self.opts.themeWindecs != 'xfce' and getattr(self.opts, 'paletteFrames', True):
+                try:
+                    import XfwmPalette
+                    XfwmPalette.note_wm_css()
+                except Exception as e:
+                    self.logger.error(f"xfwm4 gtk.css copy failed: {e}")
+
             # Write user-level GTK3/GTK4 CSS overrides for libadwaita and GNOME apps.
             # These apps ignore ~/.themes/ and only read ~/.config/gtk-{3.0,4.0}/gtk.css
             self._write_user_gtk_overrides()
@@ -252,6 +317,10 @@ class XfceTheme(BaseTheme):
                     '-s', self.cur_theme
                 ]
                 self.run_command(cmd)
+            elif getattr(self.opts, 'paletteFrames', True):
+                # stock (Mofit) decorations kept: give dom0's own window frames the
+                # palette's hue; qube frames stay exactly as they are (XfwmPalette.py)
+                self._update_palette_frames()
             
             return success
             
@@ -259,6 +328,58 @@ class XfceTheme(BaseTheme):
             self.logger.error(f"Failed to update GTK theme: {e}")
             return False
     
+    @staticmethod
+    def _qubes_tools_css(colors):
+        """The Qubes GTK tools (Global Config, Create New Qube, Policy Editor, Updater,
+        device widget) paint their own palette at application priority, choosing a light
+        or dark set by comparing the theme's text and background - with white-on-blue
+        CDE palettes they pick the dark one: near-black panes and bright blue buttons.
+        Their stylesheets use named colours, and the user stylesheet outranks them, so
+        the names are redefined here in CDE terms (general set 5, text set 4, highlight
+        set 1). Warning/error/info colours and the qube label colours stay theirs."""
+        c = lambda k, n: colors['%s_color_%d' % (k, n)]
+        m = {
+            'top-background': c('bg', 5), 'top-background-2': c('sel', 5),
+            'bottom-background': c('sel', 5), 'background-frame': c('sel', 5),
+            'separator-color': c('bs', 5), 'button-color': c('bg', 5),
+            'add-button': c('bg', 5), 'alt-row': c('sel', 4),
+            'text-color': c('fg', 5), 'soft-text-color': c('fg', 5), 'misc-text-color': c('fg', 5),
+            'button-text-color': c('fg', 5), 'dark-text-color': c('fg', 4),
+            'light-gray': c('bg', 4), 'medium-gray-2': c('sel', 4), 'medium-gray': c('bs', 5),
+            'dark-gray': c('ts', 5), 'dark-gray-2': c('bs', 5),
+            # selected items / primary buttons: Qubes puts white text on these, so the
+            # dark shade (looks pressed in, as CDE's selection does)
+            'qubes-blue': c('bs', 5), 'dark-blue': c('bs', 5), 'blue-100': c('sel', 5), 'blue-bg': c('bs', 5),
+            'button-blue-gradient-0': c('ts', 5), 'button-blue-gradient-1': c('bg', 5),
+            'button-blue-gradient-2': c('sel', 5),
+        }
+        out = "\n/* Qubes tools (qubes-desktop-linux-manager): their palette in CDE colours */\n"
+        out += ''.join('@define-color %s %s;\n' % kv for kv in m.items())
+        # qube names are drawn in their label colour (.qube-box-<label>). On CDE colour
+        # sets neither of Qubes' two schemes reads (contrast mostly under 1.6:1), so the
+        # names get Qubes' own light-scheme label colours on a light neutral plate
+        # (all labels >= 4.5:1): the label must stay recognisable.
+        labels = {'red': '#631110', 'orange': '#843A04', 'yellow': '#946705', 'green': '#10631D',
+                  'gray': '#555555', 'blue': '#0E2276', 'purple': '#3F0C46', 'black': '#000000',
+                  'custom': '#000000'}
+        out += ''.join('@define-color %s-label %s;\n' % kv for kv in labels.items())
+        out += """
+.qube-box-base {{
+    background-color: #f4f4f4;
+    border: 1px solid; border-color: {bs} {ts} {ts} {bs};
+}}
+""".format(ts=c('ts', 5), bs=c('bs', 5))
+        # the Updater's main buttons have a hard-coded blue gradient: a raised CDE button
+        out += """
+.button_highlighted, .button_save {{
+    background-image: none; background-color: {bg};
+    border: 2px solid; border-color: {ts} {bs} {bs} {ts}; border-radius: 0;
+    color: {fg};
+}}
+.button_highlighted:disabled {{ background-image: none; background-color: {bg}; }}
+""".format(bg=c('bg', 5), ts=c('ts', 5), bs=c('bs', 5), fg=c('fg', 5))
+        return out
+
     def _write_user_gtk_overrides(self):
         """Write user-level GTK3/GTK4 CSS so libadwaita and GNOME apps pick up CDE colors.
         
@@ -336,6 +457,18 @@ class XfceTheme(BaseTheme):
         try:
             with open(gtk3_css, 'w', encoding='utf-8') as f:
                 f.write(libadwaita_overrides)
+                # Qubes tray box (top Xfce panel): raised CDE bevel. Must be in the
+                # user stylesheet: xfce4-panel injects its own border at a priority
+                # above the theme.
+                f.write("""
+/* CDE tray box: the top Xfce panel as a raised CDE box */
+window.xfce4-panel.background {{
+    background-color: {bg};
+    border-style: solid; border-width: 2px;
+    border-color: {ts} {bs} {bs} {ts};
+}}
+""".format(bg=colors['bg_color_5'], ts=colors['ts_color_5'], bs=colors['bs_color_5']))
+                f.write(self._qubes_tools_css(colors))
             self.logger.info(f"Wrote user GTK3 CSS: {gtk3_css}")
         except OSError as e:
             self.logger.error(f"Failed to write {gtk3_css}: {e}")

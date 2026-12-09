@@ -24,6 +24,7 @@ import re
 import os
 import sys
 import shutil
+import glob
 import subprocess
 from PyQt5 import QtCore, QtGui, QtWidgets
 import MotifColors
@@ -42,51 +43,158 @@ XFCE_STYLE_SCALED=4
 XFCE_STYLE_ZOOMED=5
 
 screenHeight=600
+#a workspace's wallpaper is one of
+#  'Gradient'          ordered-dither ramp in its colour set, made at screen size
+#  '<name>'            backdrops/<name>.pm, a CDE pixmap recoloured to its colour set (tiled)
+#  '/path/file.pm|xpm' the same for a CDE pixmap elsewhere
+#  '/path/image'       any other image file, zoomed to fill the screen, not recoloured
+#and, unless turned off per workspace, the Qubes logo over it (QubesWallpaper.py)
+_made={}          # workspace -> recipe of the BACKDROP{i}.png on disk
+_fullscreen=set() # workspaces whose BACKDROP{i}.png is screen-sized (not a tile)
+_applied={}       # workspace -> (recipe, file) given to xfdesktop
+
+def _screenSize():
+    scr=QtWidgets.QApplication.primaryScreen()
+    dpr=scr.devicePixelRatio()
+    return int(scr.geometry().width()*dpr),int(scr.geometry().height()*dpr)
+
+def isImageFile(backdropsrc):
+    return os.path.isabs(os.path.expanduser(backdropsrc)) and \
+        not backdropsrc.lower().endswith(('.pm','.xpm'))
+
+def _sourceFile(backdropsrc):
+    if backdropsrc=='Gradient':return None
+    f=os.path.expanduser(backdropsrc)
+    if os.path.isabs(f):return f
+    return os.path.normpath(os.path.join(Globals.backdropdir,backdropsrc+'.pm'))
+
+def _colorset(opts,n):
+    palettefile=os.path.normpath(os.path.join(Globals.palettedir,opts.currentpalettefile))
+    c=MotifColors.readMotifColors2(opts.ncolors,palettefile)
+    return {k:c['%s_color_%d' % (k,n)] for k in ('bg','fg','ts','bs','sel')}
+
+def _recipe(opts,i,w,h):
+    src=opts.workspacebackdrops[i] if i<len(opts.workspacebackdrops) else 'Gradient'
+    f=_sourceFile(src)
+    if f is not None and not os.path.exists(f):
+        print('backdrop %s not found, using Gradient' % f)
+        src,f='Gradient',None
+    mtime=os.path.getmtime(f) if f else 0
+    cs=_colorset(opts,opts.workspacecolors[i])
+    return (4,src,mtime,tuple(sorted(cs.items())),w,h,logoOn(opts,i),opts.ncolors)
+
 def prepareBackDrops(opts):
     global screenHeight
+    w,h=_screenSize()
     screenHeight=QtWidgets.QApplication.primaryScreen().geometry().height()
-    #Each workspace's backdrop is an independent ImageMagick 'convert' writing a
-    #distinct BACKDROP{i}.png, so launch them concurrently instead of one-blocking-
-    #the-next: serial spawns here were the main color-change freeze. colorize_bg
-    #stays serial (fast, and it uses shared MotifColors module state), only the
-    #convert subprocesses run in parallel; we wait for them all below.
-    procs=[]
+    #Pixmap backdrops: each an independent ImageMagick 'convert' writing a distinct
+    #BACKDROP{i}.png, run concurrently and waited for below. A workspace whose recipe
+    #(backdrop, colours, screen size, logo) is unchanged is left as it is.
+    procs=[];todo=[]
     for i in range(1,opts.nworkspaces+1):
-        wscol=opts.workspacecolors[i]
-        backdropsrc=opts.workspacebackdrops[i]
-        if backdropsrc=="Gradient":scaletoheight=True
-        else:scaletoheight=False
-        p=prepareBackdrop(opts,i,backdropsrc,wscol,scaletoheight)
-        if p:procs.append(p)
-    #wait for every convert to finish (and drain its pipes) before callers read
-    #the BACKDROP*.png files
+        png=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.png' % i))
+        r=_recipe(opts,i,w,h)
+        if _made.get(i)==r and os.path.exists(png):continue
+        _made.pop(i,None);_fullscreen.discard(i)
+        todo.append((i,r))
+        try:
+            p=prepareBackdrop(opts,i,r[1],opts.workspacecolors[i],w,h)
+            if p:procs.append(p)
+        except Exception as e:
+            print('backdrop for workspace %d failed: %s' % (i,e))
     for p in procs:
         try:p.communicate()
         except Exception as e:print('backdrop convert wait failed: '+str(e))
-#all backdrops are called backdrop.pm, converted to backdrop.png
-#def prepareBackdrop(self,i,backdropsrc,wscol,scaletoheight):
-def prepareBackdrop(opts,i,backdropsrc,wscol,scaletoheight):
-    print(Globals.backdropdir)
-    global screenHeight
-    scaleopts=[]
-    if scaletoheight:scaleopts=['-geometry','x{}'.format(screenHeight)]
-    #colorize backdrop to given motif colorset. produces xpm
+    #then the Qubes logo over the ones that have it
+    for i,r in todo:
+        try:
+            if logoOn(opts,i):
+                import QubesWallpaper
+                png=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.png' % i))
+                cs=_colorset(opts,opts.workspacecolors[i])
+                if QubesWallpaper.compose(png,png,cs,w,h):_fullscreen.add(i)
+            _made[i]=r
+        except Exception as e:
+            print('Qubes wallpaper for workspace %d failed: %s' % (i,e))
+
+def logoOn(opts,i):
+    """Whether workspace i's wallpaper carries the Qubes logo (default: yes)."""
+    l=getattr(opts,'workspacelogos',None)
+    if not isinstance(l,list) or i>=len(l) or l[i] is None:return True
+    return bool(l[i])
+
+SHADES=['ts','bg','sel','bs']      # light -> dark, as Motif derives them from bg
+def colorizeSynced(infile,outfile,cs):
+    """Recolour a CDE pixmap (symbolic ts/bg/sel/bs colours) to colour set cs so that
+    its main colour is the workspace's own colour (bg, what the workspace button and
+    the colour menu show): CDE draws e.g. Paver in bottom-shadow, a shade or two darker.
+    Every role moves by the same number of steps along SHADES, so the pattern keeps its
+    contrast; plain named colours stay."""
+    with open(infile,'r',encoding='utf-8',errors='replace') as f:lines=f.read().splitlines()
+    hdr=None
+    for i,l in enumerate(lines):
+        m=re.match(r'^\s*"\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)',l)
+        if m:hdr=i;w,h,n,cpp=map(int,m.groups());break
+    if hdr is None:raise ValueError('not an XPM: %s' % infile)
+    colorlines=[];j=hdr+1
+    while len(colorlines)<n and j<len(lines):
+        if lines[j].lstrip().startswith('"'):colorlines.append(j)
+        j+=1
+    roles={}
+    for j in colorlines:
+        l=lines[j].lstrip()[1:]
+        m=re.search(r'\b(ts|bg|sel|bs)_color\b',l)
+        if m:roles[l[:cpp]]=m.group(1)
+    count={}
+    k=0;j=colorlines[-1]+1 if colorlines else hdr+1
+    while k<h and j<len(lines):
+        l=lines[j].strip()
+        if l.startswith('"'):
+            row=l[1:].split('"')[0]
+            for q in range(0,len(row),cpp):
+                r=roles.get(row[q:q+cpp])
+                if r:count[r]=count.get(r,0)+1
+            k+=1
+        j+=1
+    main=max(count,key=count.get) if count else 'bg'
+    shift=SHADES.index('bg')-SHADES.index(main)
+    def to(m):
+        return cs[SHADES[max(0,min(len(SHADES)-1,SHADES.index(m.group(1))+shift))]]
+    for j in colorlines:
+        lines[j]=re.sub(r'\b(ts|bg|sel|bs)_color\b',to,lines[j])
+    with open(outfile,'w',encoding='utf-8') as f:f.write('\n'.join(lines)+'\n')
+
+def styleForWorkspace(opts,i):
+    """xfdesktop image style for workspace i's BACKDROP{i}.png."""
+    if i in _fullscreen:return XFCE_STYLE_STRETCHED      # already screen-sized
+    return imageStyleForBackdrop(opts.workspacebackdrops[i])
+
+def prepareBackdrop(opts,i,backdropsrc,wscol,w,h):
+    """Write BACKDROP{i}.png for workspace i; returns a convert Popen to wait for, or None."""
+    import QubesWallpaper
+    backdropoutpng=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.png' % i))
+    if backdropsrc=='Gradient':
+        cs=_colorset(opts,wscol)
+        QubesWallpaper.dither_gradient(w,h,[cs['bg'],cs['sel'],cs['bs']]).save(backdropoutpng,'PNG')
+        _fullscreen.add(i)
+        return None
+    if isImageFile(backdropsrc):
+        img=QubesWallpaper.cover(os.path.expanduser(backdropsrc),w,h)
+        if img is None:raise ValueError('cannot read image %s' % backdropsrc)
+        img.save(backdropoutpng,'PNG')
+        _fullscreen.add(i)
+        return None
+    #colorize the CDE pixmap to the workspace's motif colorset. produces xpm
     palettefile=os.path.normpath(os.path.join(Globals.palettedir,opts.currentpalettefile))
-    backdropin=os.path.normpath(os.path.join(Globals.backdropdir,"""{backdropsrc}.pm""".format(**locals())))
-    backdropoutxpm=os.path.normpath(os.path.join(Globals.backdropdir,"""BACKDROP{i}.xpm""".format(**locals())))
-    #todo checkfile shouldnt exit the program
-    colorize_bg(checkFile(backdropin),backdropoutxpm,checkFile(palettefile),opts.ncolors,wscol)
-    #convert original colored cde pm file to fit screen if required
-    backdropoutpng=os.path.normpath(os.path.join(Globals.backdropdir,"""BACKDROP{i}.png""".format(**locals())))
-    #Launch convert non-blocking and hand the Popen back to prepareBackDrops,
-    #which waits for all of them together (was a blocking run_capture per
-    #workspace -> serial ImageMagick spawns).
+    backdropin=_sourceFile(backdropsrc)
+    backdropoutxpm=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.xpm' % i))
+    if not os.path.exists(backdropin):raise ValueError('no backdrop %s' % backdropin)
+    colorizeSynced(backdropin,backdropoutxpm,_colorset(opts,wscol))
     #'-limit thread 1': convert self-parallelizes across every core by default, so
     #6 running at once just thrash each other; pinning each to one thread lets the
-    #6 concurrent jobs fill the cores properly (~6x faster than serial here).
-    #Byte-identical output vs the unpinned convert.
+    #6 concurrent jobs fill the cores properly.
     if Globals.convertversion>0:
-        return run_bg(['convert', '-limit', 'thread', '1', *scaleopts, backdropoutxpm, backdropoutpng])
+        return run_bg(['convert', '-limit', 'thread', '1', backdropoutxpm, backdropoutpng])
     return None
 
 #IN LAPTOP XUBUNTU IT IS THIS
@@ -156,7 +264,7 @@ def xfconfWorkspacePaths():
 
 def imageStyleForBackdrop(backdropsrc):
     """Return the XFCE image-style value for the given backdrop type."""
-    if backdropsrc=="Gradient":
+    if backdropsrc=="Gradient" or isImageFile(backdropsrc):
         return XFCE_STYLE_STRETCHED
     else:
         return XFCE_STYLE_TILED
@@ -173,9 +281,7 @@ def initXfceBackdops(opts):
         # Set xfce backdrops to BACKDROPN.png
         for i in range(1, opts.nworkspaces + 1):
             try:
-                backdropsrc=opts.workspacebackdrops[i]
-                style=imageStyleForBackdrop(backdropsrc)
-                setXfBackdrop(i,style)
+                setXfBackdrop(i,styleForWorkspace(opts,i))
             except Exception as e:
                 print(f"Warning: Could not set backdrop for workspace {i}: {e}")
                 continue
@@ -230,6 +336,50 @@ def _try_xsetroot_backdrop(bgfile):
     """Fallback: set backdrop using display (ImageMagick) on the X root window."""
     print(f"Backdrop fallback: trying display -window root")
     return _run_cmd_logged(['display', '-window', 'root', bgfile])
+
+def setAllXfBackdrops(opts):
+    """Point every workspace at its BACKDROP{i}.png with the right image style, then
+    reload xfdesktop once (a colour change on another workspace shows there too)."""
+    paths=xfconfWorkspacePaths() or ["/backdrop/screen0/monitor0/workspace"]
+    bases=[]
+    for wp in paths:
+        b=re.sub(r'workspace\d+$','',wp)
+        if b not in bases:bases.append(b)
+    #xfdesktop 4.18+ keys by output name (monitorDP-1, ...): also the outputs we have
+    #now, in case xfconf only has the generic monitor0 entries so far
+    for scr in QtWidgets.QApplication.screens():
+        b='/backdrop/screen0/monitor%s/' % scr.name()
+        if scr.name() and re.match(r'^[\w.-]+$',scr.name()) and b not in bases:bases.append(b)
+    import hashlib
+    stamp='%x' % int(time.time()*1000)
+    changed=False
+    for i in range(1,opts.nworkspaces+1):
+        src=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.png' % i))
+        if not os.path.exists(src):continue
+        style=styleForWorkspace(opts,i)
+        #what the picture is made of (ImageMagick stamps a date into each PNG it writes)
+        if i in _made:
+            digest=repr(_made[i])
+        else:
+            with open(src,'rb') as f:digest=hashlib.sha1(f.read()).hexdigest()
+        last=_applied.get(i)
+        if last and last[0]==(digest,style) and os.path.exists(last[1]):continue   #unchanged
+        #a new file name each time: xfdesktop caches images by path, and a reload
+        #does not always notice that the file changed
+        bgfile=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.v%s.png' % (i,stamp)))
+        try:
+            shutil.copyfile(src,bgfile)
+            for old in glob.glob(os.path.join(Globals.backdropdir,'BACKDROP%d.v*.png' % i)):
+                if old!=bgfile:os.remove(old)
+        except OSError as e:
+            print('backdrop copy failed: %s' % e); bgfile=src
+        _applied[i]=((digest,style),bgfile)
+        changed=True
+        for b in bases:
+            ws='%sworkspace%d' % (b,i-1)
+            _run_cmd_logged(['xfconf-query','-c','xfce4-desktop','-p',ws+'/last-image','-n','-t','string','-s',bgfile])
+            _run_cmd_logged(['xfconf-query','-c','xfce4-desktop','-p',ws+'/image-style','-n','-t','int','-s',str(style)])
+    if changed:_run_cmd_logged(['xfdesktop','--reload'])
 
 def setXfBackdrop(workspacenr,image_style=XFCE_STYLE_TILED):
     """Set backdrop for a specific workspace with error handling and fallbacks.
