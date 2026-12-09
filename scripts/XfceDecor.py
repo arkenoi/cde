@@ -90,7 +90,11 @@ def state(state):
         global im
         global draw
         filenamefullpath=os.path.normpath(os.path.join(targetdir,name))
-        im.save(filenamefullpath, 'PNG')
+        # Qubes: xfwm4 only tints .xpm decorations with the qube label colour
+        # (PNGs are composited on top untinted), so write XPM and drop any PNG.
+        _save_xpm(im, os.path.splitext(filenamefullpath)[0] + '.xpm')
+        if os.path.exists(filenamefullpath):
+            os.remove(filenamefullpath)
     def rect(x1,y1,x2,y2,c):
         if x1<0: x1=im.width+x1
         if x2<0: x2=im.width+x2
@@ -423,6 +427,38 @@ def state(state):
 #state('inactive')
 #state('active')
 
+
+# --- Qubes patch: XPM writer (PIL cannot write XPM) -------------------------
+_XPM_CHARS = ' .XoO+@#$%&*=-;:>,<1234567890qwertyuipasdfghjklzxcvbnmMNBVCZASDFGHJKLPIUYTREWQ!~^/()_`\'|][{}'
+
+def _save_xpm(image, path):
+    img = image.convert('RGBA')
+    w, h = img.size
+    px = img.load()
+    rows, colors = [], {}
+    for y in range(h):
+        row = []
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            key = None if a < 128 else '#%02X%02X%02X' % (r, g, b)
+            colors.setdefault(key, None)
+            row.append(key)
+        rows.append(row)
+    keys = list(colors)
+    cpp = 1 if len(keys) <= len(_XPM_CHARS) else 2
+    def code(i):
+        return _XPM_CHARS[i] if cpp == 1 else _XPM_CHARS[i // len(_XPM_CHARS)] + _XPM_CHARS[i % len(_XPM_CHARS)]
+    codes = {k: code(i) for i, k in enumerate(keys)}
+    name = os.path.splitext(os.path.basename(path))[0].replace('-', '_')
+    out = ['/* XPM */', 'static char *%s[] = {' % name, '"%d %d %d %d",' % (w, h, len(keys), cpp)]
+    out += ['"%s c %s",' % (codes[k], k if k else 'None') for k in keys]
+    out += ['"%s"%s' % (''.join(codes[k] for k in row), ',' if i < h - 1 else '') for i, row in enumerate(rows)]
+    out.append('};')
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        f.write('\n'.join(out) + '\n')
+    os.replace(tmp, path)
+
 def genXfceDecor(targetdir1,opts):
     global targetdir,ibw,ith,bs,bg,ts,tbw,tth,tdh
     targetdir=targetdir1
@@ -507,7 +543,7 @@ def init(opts):
         ['xfconf-query', '-c', 'xfwm4', '-p', '/general/button_layout', '-s', 'O|THCM'],
         ['xfconf-query', '-c', 'xfwm4', '-p', '/general/title_font', '-s', titlefont],
         ['xfconf-query', '-c', 'xfwm4', '-p', '/general/placement_mode', '-s', 'center'],
-        ['xfconf-query', '-c', 'xsettings', '-p', '/Xft/Antialias', '-s', str(fontantialiasbit)],
+        # Qubes: don't override the desktop's antialiasing (Xft/Antialias)
         ['xfconf-query', '-c', 'xsettings', '-p', '/Gtk/DialogsUseHeader', '-s', '0'],
     ):
         run_bg(argv)
