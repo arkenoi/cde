@@ -86,7 +86,7 @@ opts.currentpalettefile=os.path.basename(currentpalettefilefullpath)
 
 opts.nworkspaces=4
 opts.workspacecolors=[0, 8, 5, 6, 7, 2, 2, 2, 2, 2, 2]
-opts.workspacebackdrops=['Gradient', 'Paver', 'Gradient', 'WaterDrops', 'Gradient', 'Gradient', 'Gradient', 'Gradient']
+opts.workspacebackdrops=['Gradient']*11
 opts.ncolors=8
 opts.nworkspaces=6
 
