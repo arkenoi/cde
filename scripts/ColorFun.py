@@ -110,6 +110,17 @@ def convertPixmap(pixmap, brightness, contrast, saturation, sharpness):
 #icon in pixbut is no global resource yet, but file. maybe later
 #returns the width
 #for drawer entries
+def _panel_is_light(opts):
+    """True if the panel/drawer colour is light enough that black text reads better."""
+    try:
+        h=Globals.colorshash['bg_color_'+str(opts.panelcolor)].lstrip('#')
+        r,g,b=[int(h[i:i+2],16)/255 for i in (0,2,4)]
+        f=lambda c: c/12.92 if c<=0.03928 else ((c+0.055)/1.055)**2.4
+        return 0.2126*f(r)+0.7152*f(g)+0.0722*f(b) > 0.25
+    except Exception:
+        return False
+
+
 def createTextIcon(text,pixelsize,destinationfile,opts=None):
     #font=QtGui.QFont('Lucida Bright') #werkt wel #font.setStyleName('Book') 
     font=QtGui.QFont(Globals.font) #werkt wel
@@ -139,10 +150,17 @@ def createTextIcon(text,pixelsize,destinationfile,opts=None):
         else:
             font.setStyleStrategy(QtGui.QFont.NoAntialias)
     painter.setFont(font)
-    painter.setPen(QtGui.QColor('#000000'))
-    painter.drawText(int(x),int(y),text)
-    painter.setPen(QtCore.Qt.white)
-    painter.drawText(int(x-1),int(y-1),text)
+    # Drawer labels are scaled down a lot, so a 1px shadow turns to mush and white
+    # text on a light panel colour becomes unreadable. On light panel colours draw
+    # plain black text; keep the original white-with-shadow on dark ones.
+    if _panel_is_light(opts):
+        painter.setPen(QtGui.QColor('#000000'))
+        painter.drawText(int(x-1),int(y-1),text)
+    else:
+        painter.setPen(QtGui.QColor('#000000'))
+        painter.drawText(int(x),int(y),text)
+        painter.setPen(QtCore.Qt.white)
+        painter.drawText(int(x-1),int(y-1),text)
     painter.end()
     if opts:
         xpm=convertPixmap(xpm,1,1,opts.saturation,opts.sharp)

@@ -32,14 +32,24 @@ from math import sqrt
 import tempfile
 import shutil
 
+#: the "Install Icon" drop slot (CDE's subpanel control: opens the app finder and keeps the
+#: drawer open, to drag apps in). A drawer has one only when its drawer file lists it,
+#: added and removed from the right-click menus; a drawer with no entries shows it as a
+#: placeholder (not saved), so it stays a visible drop target.
+INSTALL_ICON=os.path.expanduser('~/.local/share/applications/cdemotif-install-icon.desktop')
+def isInstallIcon(path):
+    return os.path.basename(path or '')=='cdemotif-install-icon.desktop'
+
 class Drawer(QtWidgets.QWidget):
     instancelist = []
     #def __init__(self, drawerfile,  opts, parent=None):
     #need reference to mainwindow/cdepanel.. maybe do different later
-    def __init__(self, drawerfile,  opts, mainwindow=None, parent=None): #hm yes yes
+    def __init__(self, drawerfile,  opts, mainwindow=None, parent=None, favRole=None, favLike=None): #hm yes yes
         super(Drawer, self).__init__(parent)
         self.opts=opts
         self.drawerfile=drawerfile
+        self.favRole=favRole        # file manager / terminal / browser / calendar drawer
+        self.favLike=favLike
         #set in cdepanel, change later
         if mainwindow:self.mainwindow=mainwindow
         #set drawer sticky  on all desktops #entry only appears in window list after some time so use timer :
@@ -58,32 +68,113 @@ class Drawer(QtWidgets.QWidget):
         Drawer.instancelist.append(self)
         #READ DRAWER ENTRIES FROM DRAWER FILE AND PUT WIDGETS IN DRAWER
         d=DrawerEntryHBorderSpacer(9,'top',self)
+        self.addFavoriteEntries()
         self.addEntriesFromDrawerFile()
-        #always include copy of the 'app manager' for finding/adding apps
-        #but dont save that one to the drawerfile
-        appmanager=process_launch.findAppBrowser()
-        ex=DrawerEntry1(appmanager,self.opts,self)
-        ex.noSave=True
+        self.placeholder()
         d=DrawerEntryHBorderSpacer(9,'bottom',self)
         self.positionEntriesAndResizeDrawer()
         self.updateStyleSheets()
+    def addFavoriteEntries(self):
+        """The app of each favorite qube of the workspace shown (Favorites.py), primary
+        first and starred, above the drawer's own entries. Never saved: they follow the
+        workspace and its favorites (right-click a workspace button)."""
+        self.favPaths=set()
+        if not self.favRole:
+            return
+        try:
+            import Favorites
+            entries=Favorites.drawer_entries(self.opts, Favorites.current_workspace(), self.favRole, self.favLike)
+        except Exception as e:
+            print('favorite qubes: drawer: %r' % (e,))
+            return
+        for path, qi, primary in entries:
+            before=set(map(id,self.findChildren(DrawerEntry1)))
+            try:
+                ex=DrawerEntry1(path,self.opts,self,primary=primary)
+            except Exception as e:
+                print('favorite qubes: drawer entry %s: %r' % (path, e))
+                for c in self.findChildren(DrawerEntry1):     # no half-built entry left to be saved
+                    if id(c) not in before:
+                        c.setParent(None)
+                continue
+            ex.noSave=True
+            ex.favorite=True
+            ex.setToolTip(('Primary favorite qube' if primary else 'Favorite qube')
+                          +' of this workspace: '+qi['name']+'\n(set in the workspace button\'s right-click menu)')
+            self.favPaths.add(path)
     #add drawerentries from drawer file to the drawer. Each line contains a freedesktop desktopentry path
     def addEntriesFromDrawerFile(self):
         with open(self.drawerfile, 'r', encoding='utf-8') as f:lines=f.read().splitlines() 
+        #lines whose .desktop file is missing right now (app removed for a while, a qube's
+        #menu being regenerated) are kept in the file, so the entry comes back with it
+        self.missingLines=[]
         for l in lines:
             l=l.strip() #strip newlines and whitespaces (space/tab)
             if l: # (if '') => skip emtpy lines
                 if os.path.isfile(l): #the desktopentrypath exists
-                    ex=DrawerEntry1(l,self.opts,self)
+                    ex=self.newEntry(l)
+                    # the same app as a favorite entry above: kept (and saved) but not shown twice
+                    if ex is not None and ex.desktopentrypath in getattr(self,'favPaths',()):
+                        ex.dupHidden=True
+                        ex.hide()
                 else:
-                    print('ERROR in drawer file '+self.drawerfile+', '+l+' not found')
+                    print('ERROR in drawer file '+self.drawerfile+', '+l+' not found (kept)')
+                    if l not in self.missingLines: self.missingLines.append(l)
                     continue
+    def placeholder(self):
+        """An empty drawer shows the Install Icon (not saved), so it can be seen,
+        dropped on and right-clicked; it goes as soon as the drawer has entries."""
+        real=[e for e in self.findChildren(DrawerEntry1) if not e.noSave or e.favorite]
+        ph=[e for e in self.findChildren(DrawerEntry1) if e.noSave and not e.favorite]
+        if real:
+            for e in ph: e.setParent(None)
+        elif not ph and os.path.isfile(INSTALL_ICON):
+            ex=self.newEntry(INSTALL_ICON)
+            if ex:
+                ex.noSave=True
+                ex.show()
+    def newEntry(self, path):
+        """A DrawerEntry1 for path, or None (logged) if it isn't a readable .desktop
+        file -- without leaving a half-built entry behind to be saved."""
+        before=set(map(id,self.findChildren(DrawerEntry1)))
+        try:
+            if not path.endswith('.desktop'):
+                raise ValueError('not a .desktop file')
+            return DrawerEntry1(path,self.opts,self)
+        except Exception as e:
+            print('drawer '+self.drawerfile+': skipping '+path+': '+str(e))
+            for c in self.findChildren(DrawerEntry1):
+                if id(c) not in before:
+                    c.setParent(None)
+            return None
+    def hasInstallIcon(self):
+        return any(e.isInstallIcon and not e.noSave for e in self.findChildren(DrawerEntry1))
+    def setInstallIcon(self, on):
+        """Add or remove this drawer's Install Icon slot (saved in the drawer file)."""
+        if on:
+            if os.path.isfile(INSTALL_ICON) and not self.hasInstallIcon():
+                self.addEntries([INSTALL_ICON])
+        else:
+            for e in self.findChildren(DrawerEntry1):
+                if e.isInstallIcon and not e.noSave:
+                    e.setParent(None)
+            self.missingLines=[l for l in getattr(self,'missingLines',[]) if not isInstallIcon(l)]
+            self.changed()
+    def changed(self):
+        """Entries were added or removed: placeholder, layout, save, position."""
+        self.placeholder()
+        self.positionEntriesAndResizeDrawer()
+        self.saveDrawerFile()
+        if hasattr(self,'mainwindow'):
+            self.mainwindow.positionDrawers()
     def saveDrawerFile(self):
         print('SAVING DRAWER FILE '+self.drawerfile)
         with open(self.drawerfile, 'w', encoding='utf-8') as f:
             for e in self.findChildren(DrawerEntry1):
                 if not e.noSave:
                     f.write(e.desktopentrypath+'\n')
+            for l in getattr(self,'missingLines',[]):
+                f.write(l+'\n')
     @classmethod 
     def updateStyleSheets(cls):
         for i in Drawer.instancelist:
@@ -104,7 +195,7 @@ class Drawer(QtWidgets.QWidget):
     #todo here call resize drawer #or inresizeevent of drawer
         #get width of widest child:
         largestWidth=0
-        for w in self.findChildren(DrawerEntryBase):
+        for w in [w for w in self.findChildren(DrawerEntryBase) if not getattr(w,'dupHidden',False)]:
         #for w in self.children(): #again, someoneis adding more children to my box
                 #need to init all children again here to be able to determine the width of the largest
                 #drawerentry.  Alternative: store the largest unscaled width at init and then later just resize to scale or whatever
@@ -113,8 +204,15 @@ class Drawer(QtWidgets.QWidget):
             if w>largestWidth:
                 largestWidth=w
         #y position to stack on top of each other and set each child width to width of largest child in drawer
+        # order: top border, entries, the Install Icon slot, bottom border --
+        # so entries added later (drop, paste) still go above "Install Icon"
+        def rank(w):
+            where=getattr(w,'where',None)
+            if where=='top': return 0
+            if where=='bottom': return 3
+            return 2 if getattr(w,'isInstallIcon',False) else 1
         Y=0
-        for w in self.findChildren(DrawerEntryBase):
+        for w in sorted([w for w in self.findChildren(DrawerEntryBase) if not getattr(w,'dupHidden',False)],key=rank):
             h=w.height()
             w.move(0,Y)
             Y+=h
@@ -136,8 +234,27 @@ class Drawer(QtWidgets.QWidget):
         #before deleting then. And we rely on positioning on the self.height. So :
         #entry.deleteLater() #          v-------------------------------------/
         entry.setParent(None) #delete NOW instead
-        self.positionEntriesAndResizeDrawer()
-        self.move(self.x0,self.y0bottom-self.height())
+        self.changed()   # saved now: a drawer closed by launching an app doesn't save
+    def clipboardEntries(self):
+        """.desktop files on the clipboard (Copy in a drawer or in a Qubes menu)."""
+        md = QtWidgets.QApplication.clipboard().mimeData()
+        paths = [u.toLocalFile() for u in md.urls()] if md is not None and md.hasUrls() else []
+        if not paths and md is not None and md.hasText():
+            paths = md.text().split('\n')
+        return [p.strip() for p in paths if p.strip().endswith('.desktop') and os.path.isfile(p.strip())]
+    def addEntries(self, paths):
+        existing = [e.desktopentrypath for e in self.findChildren(DrawerEntry1) if not e.noSave]
+        added = False
+        for path in paths:
+            if path in existing or not os.path.isfile(path): continue
+            ex = self.newEntry(path)
+            if ex is None: continue
+            ex.show()
+            existing.append(ex.desktopentrypath)
+            added = True
+        if added:
+            self.changed()
+        return added
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls(): 
             event.acceptProposedAction()
@@ -148,26 +265,41 @@ class Drawer(QtWidgets.QWidget):
     #see /usr/share/applications and drag icons here
     def dropEvent(self, event):
         if event.mimeData().hasUrls():
-            for url in event.mimeData().urls():
-                #print(url)
-                desktopentrypath=str(url.toLocalFile())
-                self.ex=DrawerEntry1(desktopentrypath,self.opts,self)
-                self.ex.show() #UUUUMMMM .... it remained invisible until this 'show'!!! WHY. It is parented after all
-                #remember for save
-                self.positionEntriesAndResizeDrawer()
-                self.saveDrawerFile()
-                self.positionEntriesAndResizeDrawer()
-                #These were stored at time of creation of drawer. maybe do this in positionEntriesAndResizeDrawer?
-                #y of widget is top so to preserve bottom position (ontop of main window) do this
-                #                              v---------------------------------------------/
-                self.move(self.x0,self.y0bottom-self.height())
-                # but doesnt work if mainwin was resized while drawer was open. Main window must place
-                # the drawer because drawer itself doesnt know about its required position so call
-                # mainwindow function instead
-                self.mainwindow.positionDrawers()
+            # the whole drawer is the drop target (with or without an Install Icon slot);
+            # addEntries skips duplicates, saves, and lets the main window re-place it
+            self.addEntries([str(u.toLocalFile() or u.path()) for u in event.mimeData().urls()])
             event.acceptProposedAction()
         else:
             super(Drawer,self).dropEvent(event)
+
+    def contextMenuEvent(self, event):
+        """Right-click on the drawer itself (its top/bottom border)."""
+        self.contextMenu(self.mapToGlobal(event.pos()))
+    def addContextItems(self, menu):
+        """Install Icon add/remove (shared by the drawer's and its entries' menus)."""
+        if self.hasInstallIcon():
+            return menu.addAction("Remove Install Icon")
+        a = menu.addAction("Add Install Icon")
+        a.setEnabled(os.path.isfile(INSTALL_ICON))
+        return a
+    def contextMenu(self, pos):
+        menu = QtWidgets.QMenu(self)
+        paste = menu.addAction("Paste")
+        paste.setEnabled(bool(self.clipboardEntries()))
+        menu.addSeparator()
+        slot = self.addContextItems(menu)
+        menu.addSeparator()
+        close = menu.addAction("Close Drawer")
+        closeall = menu.addAction("Close All Drawers")
+        action = menu.exec_(pos)
+        if action == paste:
+            self.addEntries(self.clipboardEntries())
+        elif action == slot:
+            self.setInstallIcon(not self.hasInstallIcon())
+        elif action == close:
+            self.mainwindow.closeDrawer(self)
+        elif action == closeall:
+            self.mainwindow.closeAllDrawers()
 
     def keyPressEvent(self, event):
         #test this for a while: same keybindings, mainwindow
@@ -279,6 +411,28 @@ class ButtonLabel(QtWidgets.QLabel):
             else: painter.drawPixmapCenter(event.rect(),self.marginfac, self.img)
             painter.end()
 
+class TextLabel(ButtonLabel):
+    """Drawer entry label: background like ButtonLabel, text painted directly at the
+    label's real height in the panel font, black on light / white on dark drawers."""
+    def __init__(self,text,opts,pmup,pmdown,parent=None):
+        super(TextLabel,self).__init__('',1,None,pmup,pmdown,parent)
+        self.text=text
+        self.opts=opts
+    def paintEvent(self, event):
+        super(TextLabel, self).paintEvent(event)
+        import ColorFun
+        h=self.height()
+        font=QtGui.QFont(Globals.font)
+        font.setPixelSize(max(int(Globals.fontSize*Globals.scalefactor),int(h*0.36)))
+        font.setStyleStrategy(QtGui.QFont.PreferAntialias)
+        painter=QtGui.QPainter(self)
+        painter.setRenderHint(QtGui.QPainter.TextAntialiasing)
+        painter.setFont(font)
+        painter.setPen(QtGui.QColor('#000000') if ColorFun._panel_is_light(self.opts) else QtGui.QColor('#ffffff'))
+        x=int(h*0.25)
+        painter.drawText(QtCore.QRect(x,0,self.width()-x,h),QtCore.Qt.AlignVCenter|QtCore.Qt.AlignLeft,self.text)
+        painter.end()
+
 class DrawerEntryBase(QtWidgets.QPushButton):
     def __init__(self,h0,fac,parent=None):
         super(DrawerEntryBase,self).__init__(parent)
@@ -363,6 +517,7 @@ class DrawerEntryBase(QtWidgets.QPushButton):
 class DrawerEntryHBorderSpacer(DrawerEntryBase):
     def __init__(self,h0,topmiddlebottom,parent=None):
         super(DrawerEntryHBorderSpacer,self).__init__(h0,1.2,parent)
+        self.where=topmiddlebottom
         if topmiddlebottom=='top':
             self.imgs=['drawerbordertopleft','drawerbordertop','drawerbordertopright']
         elif topmiddlebottom=='bottom':
@@ -387,7 +542,7 @@ class DrawerEntryHBorderSpacer(DrawerEntryBase):
         self.setGeom(None)
 
 class DrawerEntry1(DrawerEntryBase):
-    def __init__(self,desktopentrypath,opts,parent=None):
+    def __init__(self,desktopentrypath,opts,parent=None,primary=False):
     #def __init__(self,labeltext,iconfile,command,desktopentrypath,opts,parent=None):
         #fontmetrix vor this
         H0=42
@@ -398,15 +553,31 @@ class DrawerEntry1(DrawerEntryBase):
         desktopentrypath=PicButtonCommandLauncher1.resolve_desktop_entry(desktopentrypath)
         self.desktopentrypath=desktopentrypath
 
-        #some entries in the drawer we dont want to save (the app manager)
+        #the placeholder Install Icon of an empty drawer is not saved
         self.noSave=False
+        self.favorite=False     # a favorite qube's app (Favorites.py), not saved either
+        self.dupHidden=False
+        self.isInstallIcon=isInstallIcon(desktopentrypath)
 
         d=DesktopEntry.DesktopEntry(desktopentrypath)
         self.labeltext=d.getName()
+        if primary: self.labeltext='\u2605 '+self.labeltext   # the workspace's primary qube
         self.command=d.getExec()
         icon=d.getIcon()#'desktopentry' icon without path and extension
-        self.iconfile=findIconFromName1(icon)
-        self.setToolTip(self.command)
+        import QubesIcons
+        self.iconfile=QubesIcons.override(icon,desktopentrypath) or findIconFromName1(icon)
+        # Qubes menu sections (X-CDE-QubesMenu=apps|templates|service|system) open as a
+        # cascading menu straight out of the drawer instead of starting a command
+        self.qubesmenu=d.get('X-CDE-QubesMenu') or None
+        self._qmenu=None
+        # tooltip: the entry's description; the command only if there is none
+        self.setToolTip(d.getComment() or self.command)
+        if self.qubesmenu: self.labeltext+='  \u25b8'
+        self.hoverTimer=QtCore.QTimer(self); self.hoverTimer.setSingleShot(True)
+        self.hoverTimer.timeout.connect(self.openQubesMenu)
+        # an app with running windows lists them on hover (WinTasks; qube-aware)
+        self.winTimer=QtCore.QTimer(self); self.winTimer.setSingleShot(True)
+        self.winTimer.timeout.connect(self.openWindowsMenu)
 
         #children labels of drawerentry must have w0/h0
         self.borderleft = ButtonLabel('',1,None,'drawerentryleft','drawerentryleftpressed',self)
@@ -436,7 +607,9 @@ class DrawerEntry1(DrawerEntryBase):
 
         #20221109
         #todo use fontmetrics for this--------v
-        self.label= ButtonLabel(tempiconfile,.4,'left','drawerentry','drawerentrypressed',self)
+        # the label text is drawn crisply at its final size (it used to be rendered at
+        # 20px into a picture and scaled down to ~10px, which blurred it)
+        self.label= TextLabel(self.labeltext,self.opts,'drawerentry','drawerentrypressed',self)
         self.label.w0=self.labelwidth
         self.label.h0=H0
         self.label.setScaledContents(True)
@@ -464,10 +637,25 @@ class DrawerEntry1(DrawerEntryBase):
     def contextMenuEvent(self, event):
         print('context')
         menu = QtWidgets.QMenu(self)
+        copy = menu.addAction("Copy")
+        paste = menu.addAction("Paste")
+        paste.setEnabled(bool(self.parent().clipboardEntries()))
+        menu.addSeparator()
+        slot = self.parent().addContextItems(menu)
         remove = menu.addAction("Remove Entry")
+        remove.setEnabled(not self.noSave)
         close= menu.addAction("Close Drawer")
         closeall= menu.addAction("Close All Drawers")
         action = menu.exec_(self.mapToGlobal(event.pos()))
+        if action == copy:
+            md = QtCore.QMimeData()
+            md.setUrls([QtCore.QUrl.fromLocalFile(self.desktopentrypath)])
+            md.setText(self.desktopentrypath)
+            QtWidgets.QApplication.clipboard().setMimeData(md)
+        if action == paste:
+            self.parent().addEntries(self.parent().clipboardEntries())
+        if action == slot:
+            self.parent().setInstallIcon(not self.parent().hasInstallIcon())
         if action == remove:
             self.parent().deleteEntry(self)
         if action == close:
@@ -528,7 +716,112 @@ class DrawerEntry1(DrawerEntryBase):
         else:
             print('copied')
             self.parent().setAcceptDrops(True)
+    def enterEvent(self,e):
+        import PopupKeys
+        if PopupKeys.recently_closed(): return   # just closed for a shortcut: not again
+        if self.qubesmenu: self.hoverTimer.start(300)
+        else: self.winTimer.start(500)
+        super(DrawerEntry1,self).enterEvent(e)
+    def leaveEvent(self,e):
+        self.hoverTimer.stop(); self.winTimer.stop()
+        super(DrawerEntry1,self).leaveEvent(e)
+    def _qmenus(self):
+        if self._qmenu is None: return []
+        return [self._qmenu]+self._qmenu.findChildren(QtWidgets.QMenu)
+    def openQubesMenu(self):
+        if self._qmenu is not None and self._qmenu.isVisible(): return
+        import QubesMenu as QM
+        try:
+            apps=QM.load_desktop_files()
+            qubes=[] if self.qubesmenu=='system' else QM.load_qubes()
+        except Exception as e:
+            print('Qubes menu: '+repr(e)); apps,qubes=[],[]
+        first=bool(qubes) and QM.sort_running()   # Qubes' "Show running qubes at the top"
+        menu=QM.build(self.qubesmenu,qubes,apps,first)
+        for a in menu.actions()[:2]: menu.removeAction(a)   # title + separator: the drawer entry is the title
+        pal,_=QM.cde_palette(); font=QM.panel_font()
+        self._style=QtWidgets.QStyleFactory.create('Windows')
+        self._qmenu=menu
+        for m in self._qmenus():
+            m.setStyle(self._style); m.setFont(font)
+            if pal: m.setPalette(pal)
+            m.installEventFilter(self)
+        menu.triggered.connect(self.qubesMenuChosen)
+        menu.popup(self.mapToGlobal(QtCore.QPoint(self.width(),0)))
+    def _styleMenu(self,menu):
+        import QubesMenu as QM
+        pal,_=QM.cde_palette(); font=QM.panel_font()
+        self._style=QtWidgets.QStyleFactory.create('Windows')
+        for m in [menu]+menu.findChildren(QtWidgets.QMenu):
+            m.setStyle(self._style); m.setFont(font)
+            if pal: m.setPalette(pal)
+            m.installEventFilter(self)
+    def openWindowsMenu(self):
+        """The app's running windows (any qube) to the right of the entry, + New Window."""
+        if self.qubesmenu or (self._qmenu is not None and self._qmenu.isVisible()): return
+        if not self.isVisible(): return
+        try:
+            import WinTasks as WT
+            wins=WT.windows_for_entry(self.desktopentrypath)
+            e=WT.entry_from_desktop(self.desktopentrypath)
+        except Exception as ex:
+            print('window list: '+repr(ex)); return
+        if not wins: return
+        import QubesMenu as QM
+        menu=QM.DragMenu()
+        for w in wins: WT.add_window_action(menu,w,e.vm if e is not None else None)
+        menu.addSeparator()
+        new=menu.addAction(QM.icon('list-add'),'New Disposable' if (e is not None and e.launches_dispvm) else 'New Window')
+        new.setProperty('drawer_launch',True)
+        self._qmenu=menu
+        self._styleMenu(menu)
+        menu.triggered.connect(self.qubesMenuChosen)
+        menu.popup(self.mapToGlobal(QtCore.QPoint(self.width(),0)))
+    def eventFilter(self,obj,ev):
+        # an open menu holds the mouse: moving onto another entry of this drawer
+        # switches to that entry's menu (like a menu bar); an entry without one
+        # just closes it
+        if ev.type()==QtCore.QEvent.MouseMove and obj in self._qmenus():
+            w=QtWidgets.QApplication.widgetAt(ev.globalPos())
+            while w is not None and not isinstance(w,DrawerEntry1): w=w.parentWidget()
+            if w is not None and w is not self and w.parent() is self.parent():
+                for m in reversed(self._qmenus()): m.close()
+                QtCore.QTimer.singleShot(0,w.openQubesMenu if w.qubesmenu else w.openWindowsMenu)
+        elif ev.type()==QtCore.QEvent.MouseButtonPress and obj in self._qmenus() \
+                and ev.button()==QtCore.Qt.LeftButton and not obj.rect().contains(ev.pos()):
+            # the open menu grabs the mouse: a click on an app entry of this drawer
+            # (this one included) still starts that app instead of only closing the menu
+            if any(m.isVisible() and m.geometry().contains(ev.globalPos()) for m in self._qmenus()):
+                return False
+            w=QtWidgets.QApplication.widgetAt(ev.globalPos())
+            while w is not None and not isinstance(w,DrawerEntry1): w=w.parentWidget()
+            if w is not None and not w.qubesmenu and w.parent() is self.parent():
+                for m in reversed(self._qmenus()): m.close()
+                w.winTimer.stop()
+                QtCore.QTimer.singleShot(0,w.runApp)
+                return True
+        return False
+    def qubesMenuChosen(self,act):
+        if act.property('drawer_launch'):
+            QtCore.QTimer.singleShot(0,self.runApp); return
+        import WinTasks
+        if WinTasks.window_action_chosen(act):
+            drawer=self.parent()
+            drawer.mainwindow.closeDrawer(drawer)
+            return
+        cmd=act.data()
+        if not cmd: return
+        import subprocess
+        try:
+            subprocess.Popen(list(cmd),start_new_session=True,stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        except OSError as e:
+            print('Qubes menu: cannot start '+repr(cmd)+': '+str(e))
+        drawer=self.parent()
+        drawer.mainwindow.closeDrawer(drawer)
     def runApp(self):
+        if self.qubesmenu:
+            self.openQubesMenu(); return
         if QtWidgets.qApp.mouseButtons() & QtCore.Qt.RightButton:pass
         #self.parent() is the drawer dialog 
         drawer=self.parent()
@@ -546,6 +839,10 @@ class DrawerEntry1(DrawerEntryBase):
                 try: b.clicked.disconnect() 
                 except Exception: pass
                 b.clicked.connect(b.openfun)
+        if self.favorite:
+            import Favorites
+            Favorites.launch(self.desktopentrypath)
+            return
         WorkspaceFuncs.RunDesktopEntry(self.desktopentrypath)
 
 def main():
