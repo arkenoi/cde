@@ -12,3 +12,9 @@
  */
 @import url("../gtk-3.20/colors.css");
 @import url("../gtk-3.20/widgets.css");
+
+/* xfce4-terminal: the CDE frame around the terminal follows the terminal's
+   "Window Borders" setting. The cde-decor GTK module marks bordered windows
+   with .cde-decorated; without the module there is no frame. */
+#xfce4-terminal-notebook > stack { padding: 0; border-width: 0; }
+window.cde-decorated #xfce4-terminal-notebook > stack { padding: 6px; border-width: 1px; }
