@@ -36,16 +36,38 @@ import subprocess
 import platform_utils
 
 
+def _flushPendingSave():
+    """Write a pending (delayed) panel save now: Restart and Quit end the process with
+    SIGINT, which never runs it, and a restarted panel reads the layout at once."""
+    try:
+        import Globals
+        p = getattr(Globals, 'cdepanel', None)
+        t = getattr(p, 'saveAllTimer', None)
+        if t is not None and t.isActive():
+            t.stop()
+            p.doSave()
+    except Exception as e:
+        print('saving before exit: ' + repr(e))
+
+
 def restartPanel():
+    _flushPendingSave()
     #deze werkt niet..
     #execWSysLibNonBlock(sys.argv[0])
-    subprocess.Popen([sys.argv[0]], universal_newlines=True)
+    # cdepanel.py is started as "python3 cdepanel.py" and need not be executable;
+    # a frozen (pyinstaller) build runs itself
+    if getattr(sys, 'frozen', False):
+        cmd = [sys.argv[0]]
+    else:
+        cmd = [sys.executable, os.path.abspath(sys.argv[0])]
+    subprocess.Popen(cmd, universal_newlines=True)
     os.kill(os.getpid(), signal.SIGINT)
     sys.exit(0)
     return
 
 
 def exitProgram(): 
+    _flushPendingSave()
     #just exit all thread man
     os.kill(os.getpid(), signal.SIGINT)
     sys.exit()

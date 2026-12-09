@@ -26,6 +26,17 @@ import os
 import atexit
 import logging
 import platform_utils
+import traceback
+
+
+def _log_unhandled(exc_type, exc, tb):
+    # PyQt5 (5.5+) aborts the whole process when an exception escapes a slot or
+    # timer and no excepthook is set. Log it and keep the panel running.
+    traceback.print_exception(exc_type, exc, tb)
+    sys.stderr.flush()
+
+
+sys.excepthook = _log_unhandled
 from PyQt5 import QtCore
 
 # Set up basic logging
@@ -657,6 +668,10 @@ class CdePanel(QtWidgets.QWidget):
         drawer='NODRAWER'
         with open(layoutfile, "w", encoding="utf-8") as f:
             for c in self.findChildren(VBox):
+                # each button on its own: don't carry the previous button's app/drawer
+                # (a clock after a launcher with a drawer used to inherit that drawer)
+                app='NOAPP'
+                drawer='NODRAWER'
                 #workspacebut
                 if c.isLeftPagerSpacer: 
                     buttontype='workspacebuttons'
@@ -1058,7 +1073,9 @@ class CdePanel(QtWidgets.QWidget):
             self.newDrawerButton(b,self.newDrawerFile())
             #self.newDrawerButton(b)
         if action == pickdrawerfile:
-            self.newDrawerButton(b,self.pickDrawerFile())
+            picked=self.pickDrawerFile()
+            if picked:
+                self.newDrawerButton(b,picked)
 
     def minimizePanel(self):
         self.closeAllDrawers()
@@ -1220,8 +1237,10 @@ class CdePanel(QtWidgets.QWidget):
     def pickDrawerFile(self):
     #def pickDrawerFile(self,b):
         drawerdir=Globals.drawerdir
-        fname = QtWidgets.QFileDialog.getOpenFileName(self, 'Open file', drawerdir,"Drawers (*)")
-        fname=str(fname)
+        # PyQt5 returns (filename, filter); an empty filename means the dialog was cancelled
+        fname = QtWidgets.QFileDialog.getOpenFileName(self, 'Open file', drawerdir,"Drawers (*)")[0]
+        if not fname or not os.path.isfile(fname):
+            return None
         drawerfile=os.path.normpath(os.path.join(drawerdir,fname))
         #drawertitle=os.path.basename(drawerfile)
         return drawerfile
