@@ -406,3 +406,56 @@ def window_menu(parent, w, pos):
     elif act is a_close:
         close(wid)
     return act is not None
+
+
+# ------------------------------------------------------------------ Qt menu rows
+MENU_MAX_ROWS = 200     # window rows a menu gets at most (their icons are read when it opens)
+
+
+def row_icon(w, size=16):
+    """The window's icon for a menu row, or a small window glyph."""
+    pm = QtGui.QPixmap(size, size)
+    pm.fill(QtCore.Qt.transparent)
+    p = QtGui.QPainter(pm)
+    img = w.icon(size)
+    if img is not None:
+        p.drawImage(QtCore.QRect(0, 0, size, size), img)
+    else:
+        p.fillRect(1, 2, size - 2, size - 4, QtGui.QColor('#e0e0e0'))
+        p.fillRect(1, 2, size - 2, 3, QtGui.QColor('#808080'))
+        p.setPen(QtGui.QColor('#000000'))
+        p.drawRect(1, 2, size - 3, size - 5)
+    p.end()
+    return QtGui.QIcon(pm)
+
+
+def add_window_rows(menu, wins, current, desk_name=None, width=360, max_rows=MENU_MAX_ROWS):
+    """Menu rows for `wins` ([Win]): the windows on workspace `current` (0-based) and
+    the sticky ones first, then, after a separator, the other workspaces' windows with
+    the workspace's name (desk_name(desk), else its number) on the right.
+    Each row: the window's icon, a filled square (an empty one: minimized) and the
+    cleaned title, elided to `width` px. At most max_rows rows, then a disabled
+    '... and N more windows' row. Returns the window rows' actions; each carries the
+    window id in its property 'x11win'."""
+    here = [w for w in wins if w.desk in (current, STICKY)]
+    other = sorted((w for w in wins if w.desk is not None and w.desk not in (current, STICKY)),
+                   key=lambda w: w.desk)
+    shown = (here + other)[:max_rows]
+    acts = []
+    for group in (here, other):
+        if group is other and other and acts and len(acts) < len(shown):
+            menu.addSeparator()
+        for w in group:
+            if len(acts) >= len(shown):
+                break
+            label = ('\u25a1 ' if w.hidden else '\u25a0 ') + \
+                elide_px(w.label(), width, menu.font()).replace('&', '&&')
+            if group is other:
+                label += '\t' + (desk_name(w.desk) if desk_name else str(w.desk + 1)).replace('&', '&&')
+            a = menu.addAction(row_icon(w), label)
+            a.setProperty('x11win', int(w.wid))
+            acts.append(a)
+    more = len(here) + len(other) - len(shown)
+    if more > 0:
+        menu.addAction('\u2026 and %d more windows' % more).setEnabled(False)
+    return acts

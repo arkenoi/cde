@@ -1580,54 +1580,30 @@ class CdePanel(QtWidgets.QWidget):
         for i in alldrawers:
             i.activateWindow()
 
-    def showWindowList(self):
+    #pos: global point for the menu's bottom-left corner (e.g. a folded panel's strip);
+    #default: above the right handle. A clicked() signal passes a bool here: ignored.
+    def showWindowList(self, pos=None):
         if ewmh is None:
             return
         try:
+            import WinTasks as WT
             currentws = WorkspaceFuncs.getCurrentWorkspace() - 1
-            allwins = ewmh.getClientList() or []
             menu = QtWidgets.QMenu(self)
-            window_actions = []
-            for w in allwins:
-                try:
-                    wm_class = w.get_wm_class()
-                    if not wm_class:
-                        continue
-                    desk = ewmh.getWmDesktop(w)
-                    if desk != currentws and desk != 0xFFFFFFFF:
-                        continue
-                    cls_name = wm_class[0] if wm_class else ''
-                    if cls_name in ('cdepanel', 'CdePanel', Globals.EXECUTABLE):
-                        continue
-                    title = ewmh.getWmName(w)
-                    if not title:
-                        title = wm_class[1] if len(wm_class) > 1 else cls_name
-                    if isinstance(title, bytes):
-                        title = title.decode('utf-8', errors='replace')
-                    if len(title) > 60:
-                        title = title[:57] + '...'
-                    states = ewmh.getWmState(w, str=True) or []
-                    is_minimized = '_NET_WM_STATE_HIDDEN' in states
-                    label = '\u25a1 ' + title if is_minimized else '\u25a0 ' + title
-                    action = menu.addAction(label)
-                    window_actions.append((action, w))
-                except Exception:
-                    continue
+            wl = self.opts.workspacelabels
+            name = lambda d: str(wl[d + 1]) if 0 <= d + 1 < len(wl) else str(d + 1)
+            #the current workspace's (and sticky) windows, then the other workspaces':
+            #icon, cleaned title bounded in pixels, the workspace on the right
+            window_actions = WT.add_window_rows(menu, WT.snapshot(), currentws, name)
             if not window_actions:
                 action = menu.addAction('(no windows)')
                 action.setEnabled(False)
-            pos = self.mapToGlobal(QtCore.QPoint(self.width() - 40, 0))
-            pos.setY(pos.y() - menu.sizeHint().height())
+            if not isinstance(pos, QtCore.QPoint):
+                pos = self.mapToGlobal(QtCore.QPoint(self.width() - 40, 0))
+            pos = QtCore.QPoint(pos.x(), pos.y() - menu.sizeHint().height())
             chosen = menu.exec_(pos)
-            if chosen:
-                for action, w in window_actions:
-                    if action == chosen:
-                        try:
-                            ewmh.setActiveWindow(w)
-                            ewmh.display.flush()
-                        except Exception:
-                            pass
-                        break
+            if chosen in window_actions:
+                #switches to the window's workspace first, then activates it as a pager does
+                WT.activate(int(chosen.property('x11win')))
         except Exception as e:
             print('Window list error: ' + str(e))
     def closeAllDrawers(self):
