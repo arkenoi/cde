@@ -15,6 +15,9 @@ import os
 import re
 
 ICON_DIRS = [os.path.expanduser('~/.local/share/icons/hicolor/48x48/apps'),
+             # the panel's own icons installed with its settings (the Qubes button's
+             # cdemotif-qubes, which must not be greyed: install-dom0.sh)
+             os.path.expanduser('~/.config/CdePanel/xpm'),
              os.path.join(os.path.dirname(os.path.abspath(__file__)), 'CdePanel', 'xpm')]
 
 #: .desktop name (without org.qubes-os. and .desktop) -> icon
@@ -98,4 +101,8 @@ def override(icon_name, desktop_path=None):
         cls = 'servicevm' if m.group(1) == 'netvm' else m.group(1)
         lab = 'gray' if m.group(2) == 'grey' else m.group(2)
         return _path('cdemotif-%s-%s' % (cls, lab))
+    # the panel's own entries name their icons cdemotif-*: found in its icon dirs, which
+    # the icon theme does not search (the CDE Apps menu showed the Qubes button blank)
+    if n.startswith('cdemotif-'):
+        return _path(n)
     return None
