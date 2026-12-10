@@ -20,8 +20,11 @@ the window to the current workspace) and sends _NET_ACTIVE_WINDOW as a pager
 (source 2) with a real X timestamp (0 makes xfwm4 treat it as an app request).
 SPDX-License-Identifier: MIT
 """
+import array
+import html
 import os
 import re
+import unicodedata
 import time
 
 from PyQt5 import QtCore, QtGui
@@ -62,27 +65,49 @@ def _text(w, name):
     return v.decode('utf-8', 'replace') if isinstance(v, bytes) else str(v)
 
 
+ICON_MAX_PX = 256       # bigger _NET_WM_ICON entries are skipped (a qube may send up to 2048x2048)
+ICON_MAX_ENTRIES = 16   # entries looked at per window
+
+
+def read_icon(w, atom, want=16):
+    """Window w's _NET_WM_ICON entry closest to `want` px (>=), as a QImage, or None.
+    The property is qube-controlled (qubes.WindowIconUpdater stores up to 2048x2048), so
+    only the 2-word entry headers and the one chosen entry are fetched, entries over
+    ICON_MAX_PX are skipped and the pixels are copied without per-pixel Python work."""
+    best, off = None, 0
+    try:
+        for _ in range(ICON_MAX_ENTRIES):
+            h = w.get_property(atom, Xatom.CARDINAL, off, 2)
+            if h is None or h.format != 32 or len(h.value) < 2:
+                break
+            wd, ht = int(h.value[0]), int(h.value[1])
+            if wd <= 0 or ht <= 0 or wd * ht * 4 > h.bytes_after:
+                break                                   # bad or truncated entry
+            if wd <= ICON_MAX_PX and ht <= ICON_MAX_PX and (
+                    best is None or (best[0] < want and wd > best[0]) or (want <= wd < best[0])):
+                best = (wd, ht, off + 2)
+            if wd * ht * 4 == h.bytes_after:
+                break                                   # that was the last entry
+            off += 2 + wd * ht
+        if best is None:
+            return None
+        wd, ht, off = best
+        p = w.get_property(atom, Xatom.CARDINAL, off, wd * ht)
+    except xerror.XError:
+        return None
+    if p is None or p.format != 32 or len(p.value) != wd * ht:
+        return None                                     # changed meanwhile
+    v = p.value
+    if isinstance(v, array.array) and v.itemsize == 4:
+        buf = v.tobytes()
+    else:
+        buf = array.array('I', (x & 0xffffffff for x in v)).tobytes()
+    return QtGui.QImage(buf, wd, ht, wd * 4, QtGui.QImage.Format_ARGB32).copy()
+
+
 def icon_of(wid, want=16):
     """The window's _NET_WM_ICON closest to `want` px (>=), as a QImage, or None."""
-    w = _disp().create_resource_object('window', wid)
-    v = _prop(w, '_NET_WM_ICON', Xatom.CARDINAL)
-    if v is None or len(v) < 3:
-        return None
-    best, i, data = None, 0, v
-    n = len(data)
-    while i + 2 <= n:
-        wd, ht = data[i], data[i + 1]
-        if wd <= 0 or ht <= 0 or wd > 1024 or ht > 1024 or i + 2 + wd * ht > n:
-            break
-        if best is None or (best[0] < want and wd > best[0]) or (want <= wd < best[0]):
-            best = (wd, ht, i + 2)
-        i += 2 + wd * ht
-    if best is None:
-        return None
-    import array
-    wd, ht, off = best
-    buf = array.array('I', (x & 0xffffffff for x in data[off:off + wd * ht])).tobytes()
-    return QtGui.QImage(buf, wd, ht, wd * 4, QtGui.QImage.Format_ARGB32).copy()
+    return read_icon(_disp().create_resource_object('window', wid), _atom('_NET_WM_ICON'), want)
 
 
 class Win(object):
@@ -98,13 +123,53 @@ class Win(object):
     def label(self, with_vm=True):
         """Title for display: '[qube] title' (the frame's prefix), qube text is untrusted."""
         t = clean_title(self.title)
-        return '[%s] %s' % (self.vm, t) if (with_vm and self.vm) else t
+        # a row shown without its prefix (the list's own qube) whose title starts with
+        # '[' gets the prefix anyway: a qube must not write a '[other] ...' look-alike
+        if self.vm and (with_vm or t.startswith('[')):
+            return '[%s] %s' % (self.vm, t)
+        return t
+
+
+_BLANKS = frozenset('\u115f\u1160\u3164\uffa0\u2800\u034f\u17b4\u17b5'
+                    '\u180b\u180c\u180d\u180e\u180f')   # letters/symbols that draw as nothing
 
 
 def clean_title(s, limit=200):
-    """Titles come from qubes: drop control and bidi-override characters, cap the length."""
-    s = re.sub('[\x00-\x1f\x7f‎‏‪-‮⁦-⁩]', '', s or '')
-    return s[:limit]
+    """Titles come from qubes (any UTF-8 when guid allows UTF-8 titles): keep letters,
+    marks, numbers, punctuation, symbols and plain spaces only. Control, format (bidi,
+    zero-width), line/paragraph separators, private-use, unassigned and blank-drawing
+    characters become a space, runs of whitespace one space. At most two combining marks
+    per base character (stacked marks paint over neighbouring rows), none at the start
+    (they would attach to the trusted prefix before it). The length is capped."""
+    out, marks = [], 0
+    for ch in (s or ''):
+        cat = unicodedata.category(ch)
+        if cat[0] in 'CZ' or ch in _BLANKS:
+            out.append(' ')
+            marks = 0
+        elif cat[0] == 'M':
+            if out and out[-1] != ' ' and marks < 2:
+                out.append(ch)
+                marks += 1
+        else:
+            out.append(ch)
+            marks = 0
+    return ' '.join(''.join(out).split())[:limit]
+
+
+def elide_px(text, px, font=None):
+    """Elide by width in pixels (character caps do not bound wide glyphs)."""
+    fm = QtGui.QFontMetrics(font if font is not None else QtGui.QFont())
+    return fm.elidedText(text, QtCore.Qt.ElideRight, px)
+
+
+def plain_tooltip(s):
+    """Tooltip text for a qube-supplied string: Qt renders a tooltip that looks like HTML
+    as rich text (markup, <img src=...> file reads), so escape it, as one unwrapped line
+    (callers pass cleaned, length-capped text)."""
+    if not s:
+        return ''
+    return '<p style="white-space:pre">%s</p>' % html.escape(s)
 
 
 def snapshot():
@@ -476,7 +541,7 @@ def add_window_action(menu, w, home_vm=None, width=360):
     a.setProperty('x11win', int(w.wid))
     a.setProperty('x11hidden', bool(w.hidden))
     a.setProperty('x11max', bool(w.maximized))
-    a.setToolTip(w.label())
+    a.setToolTip(plain_tooltip(elide_px(w.label(), 600, menu.font())))
     if w.hidden:
         f = QtGui.QFont(menu.font())
         f.setItalic(True)

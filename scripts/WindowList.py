@@ -18,8 +18,15 @@ import WinTasks as WT
 from WinTasks import activate, minimize, toggle_maximize, close
 
 
+MAX_ROWS = 200          # window buttons made at most (a qube can open any number of windows)
+
+
 class Win(object):
-    __slots__ = ('xwin', 'title', 'color', 'icon', 'minimized', 'active', 'maximized')
+    __slots__ = ('xwin', 'title', 'color', 'src', 'minimized', 'active', 'maximized')
+
+    @property
+    def icon(self):
+        return self.src.icon(20)        # read on first paint only: rows scrolled out cost nothing
 
 
 def windows_on(desktop):
@@ -32,7 +39,7 @@ def windows_on(desktop):
         if w.vm is None and 'cdepanel' in ('%s %s' % (w.inst, w.cls)).lower():
             continue                    # the panel itself (and its drawers); never a qube window
         x = Win()
-        x.xwin, x.title, x.icon, x.color = w.wid, w.label(), w.icon(20), w.color
+        x.xwin, x.title, x.src, x.color = w.wid, w.label(), w, w.color
         x.minimized, x.maximized, x.active = w.hidden, w.maximized, w.wid == active
         out.append(x)
     return out
@@ -54,7 +61,8 @@ class _Row(QtWidgets.QAbstractButton):
         self.win, self.popup = win, popup
         self.setFixedHeight(self.H)
         self.setMouseTracking(True)
-        self.setToolTip(win.title)
+        # title = WinTasks label (cleaned, [qube] prefix); pixel-bounded, plain text
+        self.setToolTip(WT.plain_tooltip(WT.elide_px(win.title, 600, self.font())))
 
     def sizeHint(self):
         return QtCore.QSize(260, self.H)
@@ -155,20 +163,43 @@ class WindowList(QtWidgets.QFrame):
             p.setPen(bs); p.drawLine(rr.bottomLeft(), rr.bottomRight()); p.drawLine(rr.topRight(), rr.bottomRight())
         p.end()
 
-    def fill(self, wins, width=None):
+    def fill(self, wins, width=None, max_rows=None):
         lay = self.layout()
         if not wins:
             lab = QtWidgets.QLabel('(no windows)')
             lab.setStyleSheet('color: %s; padding: 4px 10px;' % _c('fg_color_%d' % self.colorset, '#ffffff').name())
             lay.addWidget(lab)
             return
+        more = len(wins) - MAX_ROWS
+        wins = wins[:MAX_ROWS]
         if width is None:
             fm = QtGui.QFontMetrics(QtGui.QFont(getattr(Globals, 'font', None) or 'Charis SIL'))
             width = min(420, max(220, max(fm.horizontalAdvance(w.title) for w in wins) + 60))
+        box = lay
+        if max_rows is not None and len(wins) > max_rows:
+            # more rows than fit on the screen: scroll them instead of growing off-screen
+            sa = QtWidgets.QScrollArea(self)
+            sa.setFrameShape(QtWidgets.QFrame.NoFrame)
+            sa.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+            sa.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOn)
+            inner = QtWidgets.QWidget()
+            sa.viewport().setAutoFillBackground(False)
+            box = QtWidgets.QVBoxLayout(inner)
+            box.setContentsMargins(0, 0, 0, 0)
+            box.setSpacing(lay.spacing())
+            sa.setWidget(inner)
+            sa.setWidgetResizable(True)
+            sa.setFixedSize(width + sa.verticalScrollBar().sizeHint().width(),
+                            max_rows * (_Row.H + lay.spacing()))
+            lay.addWidget(sa)
         for w in wins:
             row = _Row(w, self)
             row.setFixedWidth(width)
-            lay.addWidget(row)
+            box.addWidget(row)
+        if more > 0:
+            lab = QtWidgets.QLabel('… and %d more windows' % more)
+            lab.setStyleSheet('color: %s; padding: 2px 10px;' % _c('fg_color_%d' % self.colorset, '#ffffff').name())
+            lay.addWidget(lab)
 
 
 _open = None
@@ -193,12 +224,16 @@ def show_for(button, desktop, colorset=5, name='', wscolor='#8998ab'):
     scr = canvas.prepare(button, desktop, name, wscolor, list_minimized=False)
     canvas.on_pick = lambda xwin: (activate(xwin.id), popup.close())
     popup.layout().addWidget(canvas)
-    popup.fill(windows_on(desktop), width=canvas.width())
+    g = button.mapToGlobal(QtCore.QPoint(button.width() // 2 - popup.width() // 2, 0))
+    room = max(g.y() - scr.top(), scr.bottom() - g.y() - button.height()) - 4
+    max_rows = max(3, (room - canvas.height() - 40) // (_Row.H + popup.layout().spacing()))
+    popup.fill(windows_on(desktop), width=canvas.width(), max_rows=max_rows)
     popup.adjustSize()
     g = button.mapToGlobal(QtCore.QPoint(button.width() // 2 - popup.width() // 2, 0))
     y = g.y() - popup.height() - 4
     if y < scr.top():
         y = g.y() + button.height() + 4
+    y = max(scr.top(), min(y, scr.bottom() - popup.height()))     # never (partly) off-screen
     x = max(scr.left(), min(g.x(), scr.right() - popup.width()))
     popup.move(x, y)
     popup.show()

@@ -12,6 +12,10 @@ SPDX-License-Identifier: MIT
 from PyQt5 import QtCore, QtGui, QtWidgets
 from Xlib import X, Xatom, display as xdisplay, error as xerror
 import Globals
+import WinTasks
+
+MAX_ICONS = 64          # window icons read per preview (the topmost visible windows)
+MAX_MINI_LINES = 8      # minimized windows listed by name under the hover preview
 
 _d = None
 _atoms = {}
@@ -46,24 +50,9 @@ def _text(w, name):
 
 
 def _icon(w, want=32):
-    """Best _NET_WM_ICON of at least `want` px (or the largest) as a QImage."""
-    v = _prop(w, '_NET_WM_ICON', Xatom.CARDINAL)
-    if v is None or len(v) < 3:
-        return None
-    best, i, data = None, 0, list(v)
-    while i + 2 <= len(data):
-        wd, ht = data[i], data[i + 1]
-        if wd <= 0 or ht <= 0 or i + 2 + wd * ht > len(data):
-            break
-        if best is None or (best[0] < want and wd > best[0]) or (want <= wd < best[0]):
-            best = (wd, ht, i + 2)
-        i += 2 + wd * ht
-    if best is None:
-        return None
-    wd, ht, off = best
-    import array
-    buf = array.array('I', (v & 0xffffffff for v in data[off:off + wd * ht])).tobytes()
-    return QtGui.QImage(buf, wd, ht, wd * 4, QtGui.QImage.Format_ARGB32).copy()   # copy: own the pixels
+    """Best _NET_WM_ICON of at least `want` px (or the largest) as a QImage: bounded reads
+    of the qube-controlled property (WinTasks.read_icon)."""
+    return WinTasks.read_icon(w, _atom('_NET_WM_ICON'), want)
 
 
 def windows_on(desktop):
@@ -90,15 +79,38 @@ def windows_on(desktop):
         x, y = -t.x, -t.y
         ext = _prop(w, '_NET_FRAME_EXTENTS') or [0, 0, 0, 0]
         l, r, top, b = (list(ext) + [0, 0, 0, 0])[:4]
-        title = _text(w, '_NET_WM_NAME') or _text(w, 'WM_NAME') or ''
-        vm = _text(w, '_QUBES_VMNAME')
-        if vm and not title.startswith('['):       # Qubes' xfwm4 adds the prefix only in the frame
-            title = f'[{vm}] {title}'
+        try:
+            # read the trusted qube name with errors visible: a window destroyed between
+            # reads must not come out unprefixed, i.e. looking like a dom0 window
+            pv = w.get_full_property(_atom('_QUBES_VMNAME'), X.AnyPropertyType)
+        except xerror.XError:
+            continue
+        vm = None
+        if pv is not None:
+            vm = pv.value.decode('utf-8', 'replace') if isinstance(pv.value, bytes) else str(pv.value)
+        title = WinTasks.clean_title(_text(w, '_NET_WM_NAME') or _text(w, 'WM_NAME') or '')
         col = _prop(w, '_QUBES_LABEL_COLOR')
+        try:
+            w.get_attributes()          # still there after the last read
+        except xerror.XError:
+            continue
+        if vm:
+            # the qube's title is untrusted: always prefix the daemon's qube name (a title
+            # starting with '[' proves nothing); drop only an exact '[<this qube>] ' that
+            # the GUI daemon itself adds with -T (KDE mode)
+            if title.startswith('[%s] ' % vm):
+                title = title[len(vm) + 3:]
+            title = '[%s] %s' % (vm, title)
         color = QtGui.QColor((col[0] >> 16) & 255, (col[0] >> 8) & 255, col[0] & 255) if col else None
-        out.append((x - l, y - top, g.width + l + r, g.height + top + b, title, color,
-                    _icon(w), _atom('_NET_WM_STATE_HIDDEN') in state, w))
-    return out
+        out.append([x - l, y - top, g.width + l + r, g.height + top + b, title, color,
+                    None, _atom('_NET_WM_STATE_HIDDEN') in state, w])
+    # icons: only for drawn (not minimized) windows, at most MAX_ICONS, topmost first
+    n = 0
+    for wn in reversed(out):
+        if not wn[7] and n < MAX_ICONS:
+            wn[6] = _icon(wn[8])
+            n += 1
+    return [tuple(wn) for wn in out]
 
 
 class WorkspacePreview(QtWidgets.QWidget):
@@ -127,7 +139,7 @@ class WorkspacePreview(QtWidgets.QWidget):
         scr = self.prepare(button, desktop, name, wscolor)
         p = button.mapToGlobal(QtCore.QPoint(button.width() // 2 - self.width() // 2, -self.height() - 4))
         p.setX(max(scr.left(), min(p.x(), scr.right() - self.width())))
-        p.setY(max(scr.top(), p.y()))
+        p.setY(max(scr.top(), min(p.y(), scr.bottom() - self.height())))
         self.move(p)
         self.show()
         self.update()
@@ -149,7 +161,8 @@ class WorkspacePreview(QtWidgets.QWidget):
         fm = QtGui.QFontMetrics(self.font())
         self.head = fm.height() + 6
         self.mini = [wn for wn in self.wins if wn[7]]
-        extra = len(self.mini) * (fm.height() + 2) if list_minimized else 0
+        lines = len(self.mini) if len(self.mini) <= MAX_MINI_LINES else MAX_MINI_LINES + 1
+        extra = lines * (fm.height() + 2) if list_minimized else 0
         self.setFixedSize(self.pw + 12, self.head + self.ph + 12 + extra)
         return scr
 
@@ -192,8 +205,11 @@ class WorkspacePreview(QtWidgets.QWidget):
             if r.height() > tb + 4 and r.width() > 30:
                 p.setFont(small)
                 p.setPen(QtGui.QColor('#ffffff') if (299 * c.red() + 587 * c.green() + 114 * c.blue()) < 150000 else QtGui.QColor('#000000'))
+                p.save()
+                p.setClipRect(bar, QtCore.Qt.IntersectClip)     # marks must not paint outside
                 p.drawText(bar.adjusted(3, 0, -3, 0), QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft,
                            sfm.elidedText(title, QtCore.Qt.ElideRight, bar.width() - 6))
+                p.restore()
             if icon is not None:
                 body = r.adjusted(1, tb, -1, -1)
                 s = min(32, body.width() - 4, body.height() - 4)
@@ -206,10 +222,17 @@ class WorkspacePreview(QtWidgets.QWidget):
             p.setPen(fg)
             fm = QtGui.QFontMetrics(self.font())
             yy = sr.bottom() + 6
-            for wn in self.mini:
-                p.drawText(QtCore.QRect(8, yy, W - 16, fm.height()), QtCore.Qt.AlignLeft,
+            for wn in self.mini[:MAX_MINI_LINES]:
+                line = QtCore.QRect(8, yy, W - 16, fm.height())
+                p.save()
+                p.setClipRect(line)                             # one row's ink stays in its row
+                p.drawText(line, QtCore.Qt.AlignLeft,
                            fm.elidedText('– ' + wn[4] + '  (minimized)', QtCore.Qt.ElideRight, W - 16))
+                p.restore()
                 yy += fm.height() + 2
+            if len(self.mini) > MAX_MINI_LINES:
+                p.drawText(QtCore.QRect(8, yy, W - 16, fm.height()), QtCore.Qt.AlignLeft,
+                           '… and %d more minimized' % (len(self.mini) - MAX_MINI_LINES))
         p.end()
 
     def mousePressEvent(self, e):

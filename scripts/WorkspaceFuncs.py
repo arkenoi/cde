@@ -30,6 +30,7 @@ except Exception as e:
     print(f"WARNING: Could not connect to X11 display: {e}")
     print("Make sure an X server is running and DISPLAY is set (e.g. export DISPLAY=:0)")
     ewmh = None
+from Xlib import X
 from Xlib.error import BadWindow
 import Globals
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -58,10 +59,23 @@ def wm_class_matches(wm_class, executable):
     executable_base = os.path.splitext(str(executable))[0]
     executable_names.add(executable_base)
     for candidate in names:
-        for executable_name in executable_names:
-            if candidate == executable_name or re.search(re.escape(executable_name), candidate):
-                return True
+        # exact name only ('cdepanel', or 'cdepanel.py' when run as a script): a qube
+        # window's class is '<qube>:<anything>', so a substring test let a qube pick it
+        if candidate in executable_names or os.path.splitext(candidate)[0] in executable_names:
+            return True
     return False
+
+def is_qube_window(w):
+    """True for a window the Qubes GUI daemon made: it puts _QUBES_VMNAME on every
+    qube window and a qube cannot remove it. Unreadable counts as a qube window."""
+    try:
+        return w.get_full_property(ewmh.display.intern_atom('_QUBES_VMNAME'), X.AnyPropertyType) is not None
+    except Exception:
+        return True
+
+def is_own_dom0_window(w, executable):
+    """A dom0 window whose WM_CLASS is exactly `executable` (sticky/above/move act only on these)."""
+    return wm_class_matches(safe_get_wm_class(w), executable) and not is_qube_window(w)
 
 def set_window_all_desktops_and_sticky(w):
     ewmh.setWmDesktop(w, 0xFFFFFFFF)
@@ -261,7 +275,13 @@ def RunDesktopEntry(desktopentrypath):
         return
     command=execFromDesktopentrypath(desktopentrypath)
     print('RunDesktopEntry '+command)
-    name=DesktopEntry.DesktopEntry(desktopentrypath).getName()
+    de=DesktopEntry.DesktopEntry(desktopentrypath)
+    name=de.getName()
+    # a qube's menu entry (qubesappmenus writes X-Qubes-VmName): its file name and Exec
+    # carry qube-chosen text, so none of the Orage special cases below apply to it
+    qube_entry=bool(de.get('X-Qubes-VmName'))
+    dom0_orage=(not qube_entry and
+                os.path.basename(desktopentrypath).lower() in ('orage.desktop','org.xfce.orage.desktop'))
     #when desktopentry name is this open the settings dialog from main window
     #if it exists. Kind of send message if it exist
     if name=='CDE/Motif Settings':
@@ -275,16 +295,28 @@ def RunDesktopEntry(desktopentrypath):
             return
     
     # Special handling for Orage calendar - fall back to system default calendar if not available
-    if 'orage' in desktopentrypath.lower() and not which('orage'):
+    if dom0_orage and not which('orage'):
         print("Orage not found, trying to use system default calendar application")
         cmd = ['xdg-open', 'calendar:']   # argv, shell=False (Phase 2: was a bare string)
     # Use gtk-launch if available
     elif which('gtk-launch'):
         desktopentrybase=os.path.basename(desktopentrypath)
         cmd=['gtk-launch', desktopentrybase]   # argv, shell=False
+    elif qube_entry:
+        #no gtk-launch: run a qube entry's own Exec line, and only if it is a qvm-run call
+        try:
+            cmd=[a for a in shlex.split(de.getExec() or '') if not re.fullmatch(r'%[a-zA-Z]', a)]
+        except ValueError:
+            cmd=[]
+        if not cmd or os.path.basename(cmd[0])!='qvm-run':
+            print('RunDesktopEntry: qube entry without a qvm-run Exec, not run: '+desktopentrypath)
+            return
     else:
         #if gtk-launch is not on system, use command extracted from desktopentry (tokenize, no shell)
-        cmd=shlex.split(command) if command else []
+        try:
+            cmd=shlex.split(command) if command else []
+        except ValueError:
+            cmd=[]
 
     p=None
     try:
@@ -293,7 +325,7 @@ def RunDesktopEntry(desktopentrypath):
     except OSError as e:
         print("Execution failed:", e, file=sys.stderr)
         # If the command failed and we're trying to run Orage, try the system default calendar'
-        if 'orage' in ' '.join(cmd).lower():
+        if dom0_orage:
             try:
                 print("Falling back to system default calendar application")
                 p = run_bg(['xdg-open', 'calendar:'])
@@ -308,7 +340,7 @@ def RunDesktopEntry(desktopentrypath):
         Globals.timer3.start(200)
 
         #testing
-        if command=='orage':
+        if command=='orage' and not qube_entry:
             callMoveWinToMousePointerUntilExists('orage')
 
         #see CdePanel.py: def updateBlinkerList():
@@ -326,14 +358,12 @@ def RunDesktopEntry(desktopentrypath):
         Globals.timer2.start(5000)
 
 #hiery
-def callMoveWinToMousePointerUntilExists(command):
+def callMoveWinToMousePointerUntilExists(command,tries=0):
     print('callMoveWinToMousePointerUntilExists')
     #try a number of times because process doesnt appear in windwolist until  after some time
-    if not moveWinToMousePointer(command):
-        try:
-            moveWinTimer.start(50)
-        except: 
-            moveWinTimer=QtCore.QTimer.singleShot(50,partial(callMoveWinToMousePointerUntilExists,command))
+    #(bounded: 200 x 50 ms, then give up)
+    if not moveWinToMousePointer(command) and tries<200:
+        QtCore.QTimer.singleShot(50,partial(callMoveWinToMousePointerUntilExists,command,tries+1))
 
 
 def moveWinToMousePointer(command):
@@ -361,11 +391,9 @@ def moveWinTo(executable,xnew,ynew):
     executablewins=[]
     for w in allwins:
         #this sometimes is 'None'
-        wm_class = safe_get_wm_class(w)
-        if wm_class:
-            #if wm_class[0]==executable:
-            if re.search(executable,wm_class[0]):
-                executablewins.append(w)
+        #exact WM_CLASS of a dom0 window: never a qube's window ('<qube>:orage', 'storage'...)
+        if is_own_dom0_window(w, executable):
+            executablewins.append(w)
     if len(executablewins)==0:
         return False
     else:
@@ -391,8 +419,7 @@ def setWindowSticky(executable):
     executablewins=[]
     for w in allwins:
         #this sometimes is 'None'
-        wm_class = safe_get_wm_class(w)
-        if wm_class_matches(wm_class, executable):
+        if is_own_dom0_window(w, executable):
             executablewins.append(w)
     for w in executablewins:
         set_window_all_desktops_and_sticky(w)
@@ -405,8 +432,7 @@ def setWindowSticky1(executable):
     executablewins=[]
     for w in allwins:
         #this sometimes is 'None'
-        wm_class = safe_get_wm_class(w)
-        if wm_class_matches(wm_class, executable):
+        if is_own_dom0_window(w, executable):
             executablewins.append(w)
     if len(executablewins)==0:
         return False
@@ -420,8 +446,7 @@ def setWindowAbove(executable):
     executablewins=[]
     for w in allwins:
         #this sometimes is 'None'
-        wm_class = safe_get_wm_class(w)
-        if wm_class_matches(wm_class, executable):
+        if is_own_dom0_window(w, executable):
             executablewins.append(w)
     for w in executablewins:
         set_window_all_desktops_and_sticky(w)
@@ -435,8 +460,7 @@ def setWindowBelow(executable):
     executablewins=[]
     for w in allwins:
         #this sometimes is 'None'
-        wm_class = safe_get_wm_class(w)
-        if wm_class_matches(wm_class, executable):
+        if is_own_dom0_window(w, executable):
             executablewins.append(w)
     for w in executablewins:
         set_window_all_desktops_and_sticky(w)

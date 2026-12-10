@@ -1949,50 +1949,34 @@ class CdePanel(QtWidgets.QWidget):
         if ewmh is None:
             return
         try:
+            import WinTasks as WT
             currentws = WorkspaceFuncs.getCurrentWorkspace() - 1
-            allwins = ewmh.getClientList() or []
             menu = QtWidgets.QMenu(self)
             window_actions = []
-            for w in allwins:
-                try:
-                    wm_class = w.get_wm_class()
-                    if not wm_class:
-                        continue
-                    desk = ewmh.getWmDesktop(w)
-                    if desk != currentws and desk != 0xFFFFFFFF:
-                        continue
-                    cls_name = wm_class[0] if wm_class else ''
-                    if cls_name in ('cdepanel', 'CdePanel', Globals.EXECUTABLE):
-                        continue
-                    title = ewmh.getWmName(w)
-                    if not title:
-                        title = wm_class[1] if len(wm_class) > 1 else cls_name
-                    if isinstance(title, bytes):
-                        title = title.decode('utf-8', errors='replace')
-                    if len(title) > 60:
-                        title = title[:57] + '...'
-                    states = ewmh.getWmState(w, str=True) or []
-                    is_minimized = '_NET_WM_STATE_HIDDEN' in states
-                    label = '\u25a1 ' + title if is_minimized else '\u25a0 ' + title
-                    action = menu.addAction(label)
-                    window_actions.append((action, w))
-                except Exception:
+            # WT.snapshot: client windows minus docks/desktops/skip-taskbar and the panel's
+            # own (dom0) windows, with the qube from _QUBES_VMNAME (set by the GUI daemon)
+            for w in WT.snapshot():
+                if w.desk is None or (w.desk != currentws and w.desk != WT.STICKY):
                     continue
+                # the title is the qube's own text: clean it, and start every row with the
+                # trusted qube name ([dom0] for dom0's windows) and its label colour
+                title = WT.clean_title(w.title or w.cls or '')
+                if len(title) > 60:
+                    title = title[:57] + '...'
+                label = '[%s] %s' % (w.vm or 'dom0', title)
+                label = WT.elide_px(label, 360, menu.font())    # wide glyphs: bound pixels too
+                label = ('\u25a1 ' if w.hidden else '\u25a0 ') + label.replace('&', '&&')
+                action = menu.addAction(WT.row_icon(w), label)
+                action.setProperty('x11win', int(w.wid))
+                window_actions.append(action)
             if not window_actions:
                 action = menu.addAction('(no windows)')
                 action.setEnabled(False)
             pos = self.mapToGlobal(QtCore.QPoint(self.width() - 40, 0))
             pos.setY(pos.y() - menu.sizeHint().height())
             chosen = menu.exec_(pos)
-            if chosen:
-                for action, w in window_actions:
-                    if action == chosen:
-                        try:
-                            ewmh.setActiveWindow(w)
-                            ewmh.display.flush()
-                        except Exception:
-                            pass
-                        break
+            if chosen in window_actions:
+                WT.window_action_chosen(chosen)
         except Exception as e:
             print('Window list error: ' + str(e))
     def closeAllDrawers(self):
