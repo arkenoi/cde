@@ -607,10 +607,72 @@ def build(section, qubes, apps, running_first=False, chooser=False):
     return menu
 
 
+#: Choose Application > CDE Apps: the panel's own entries (CdePanel/applications, and the
+#: ones install-dom0.sh writes), dom0's files in ~/.local/share/applications. First the
+#: four that follow the workspace's favorite qubes (Favorites.CDE_ROLE_ENTRY), then the rest.
+CDE_FOLLOW = [("Web browser", "cdemotif-web-browser.desktop"), ("File manager", "cdemotif-file-manager.desktop"),
+              ("Terminal", "cdemotif-terminal.desktop"), ("Calendar", "cdemotif-calendar.desktop")]
+CDE_SKIP = ("cdemotif-install-icon.desktop",)     # a drawer helper, not an app
+
+
+def cde_apps_menu(Menu=None):
+    """The CDE Apps submenu of Choose Application: only dom0's own cdemotif-* entries
+    (never a qube's, even if one were named so), each action with its .desktop file as
+    the 'desktop' property."""
+    from Favorites import is_qube_entry
+    Menu = Menu or QtWidgets.QMenu
+    menu = Menu("CDE Apps")
+    d = APP_DIRS[0]
+    def entry(path):
+        if not os.path.isfile(path) or is_qube_entry(path):
+            return None
+        try:
+            return DesktopEntry.DesktopEntry(path)
+        except Exception:
+            return None
+    head = menu.addAction("Follow the favorite qubes:")
+    head.setEnabled(False)
+    follow = set()
+    for label, n in CDE_FOLLOW:
+        follow.add(n)
+        path = os.path.join(d, n)
+        e = entry(path)
+        if e is None:
+            continue
+        add_items(menu, [(label, e.getIcon(), exec_parse(e), path)])
+    rest = []
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        names = []
+    for n in names:
+        if not (n.startswith("cdemotif-") and n.endswith(".desktop")) or n in follow or n in CDE_SKIP:
+            continue
+        path = os.path.join(d, n)
+        e = entry(path)
+        if e is None or e.getHidden():
+            continue
+        name = (e.getName() or n[:-8]).strip()
+        if name.startswith("CDE/Motif "):
+            name = name[len("CDE/Motif "):]
+        if e.get("X-CDE-QubesMenu"):
+            name = "Qubes menu: " + name
+        rest.append((name, e.getIcon(), exec_parse(e), path))
+    if rest:
+        menu.addSeparator()
+        add_items(menu, sorted(rest, key=lambda i: i[0].lower()))
+    return menu
+
+
 def chooser_menus(parent):
-    """Submenus Apps / Templates / Service qubes / System tools, as in the panel's Qubes
-    menus, for picking an app; added to `parent`. A picked action has the .desktop file
-    as its 'desktop' property."""
+    """Submenus CDE Apps (cde_apps_menu), then Apps / Templates / Service qubes / System
+    tools as in the panel's Qubes menus, for picking an app; added to `parent`. A picked
+    action has the .desktop file as its 'desktop' property."""
+    menus = []
+    m = cde_apps_menu()
+    m.setParent(parent, m.windowFlags())       # inherits the panel's menu look (stylesheet)
+    parent.addMenu(m)
+    menus.append(m)
     apps = load_desktop_files()
     try:
         qubes = load_qubes()
@@ -618,7 +680,6 @@ def chooser_menus(parent):
     except Exception as e:   # no Admin API: dom0's own tools only
         print("Choose Application: " + repr(e))
         qubes, first = [], False
-    menus = []
     for section in ("apps", "templates", "service", "system"):
         m = build(section, qubes if section != "system" else [], apps, first, chooser=True)
         for a in m.actions()[:2]:   # title + separator: the submenu's own title says it

@@ -1,0 +1,12 @@
+[Desktop Entry]
+# The panel's terminal button (Choose Application > CDE Apps): the favorite qube's
+# terminal on a workspace with favorite qubes (Favorites.py), else dom0's.
+Name=Terminal
+Comment=The favorite qube's terminal, else dom0's
+Exec=xfce4-terminal
+Icon=cdemotif-terminal
+Terminal=false
+StartupNotify=true
+Type=Application
+Categories=System;TerminalEmulator;
+NoDisplay=true

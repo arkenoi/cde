@@ -1,0 +1,14 @@
+[Desktop Entry]
+# The panel's web browser button (Choose Application > CDE Apps). dom0 has no browser:
+# on a workspace with favorite qubes the button starts the primary favorite's browser,
+# else one in a new disposable of the default disposable template (Favorites.py). The
+# command itself starts nothing.
+Name=Web Browser
+Comment=The favorite qube's browser, else a new disposable
+Exec=true
+Icon=cdemotif-web-browser
+Terminal=false
+StartupNotify=false
+Type=Application
+Categories=Network;WebBrowser;
+NoDisplay=true

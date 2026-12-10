@@ -1138,6 +1138,14 @@ class CdePanel(QtWidgets.QWidget):
         if picked:
             # only the Choose Application entries carry a .desktop file
             b.setDesktopEntry(picked)
+            if getattr(b,'favKind',None):
+                # the new app may give the button a role (CDE Apps: web browser, ...) or
+                # take it away: its mark and tooltip now, not at the next refresh
+                try:
+                    import Favorites
+                    b.refreshFavorite(Favorites.current_workspace())
+                except Exception as e:
+                    print('favorite qubes: '+repr(e))
             return
         if action == minimize:
             self.minimizePanel()

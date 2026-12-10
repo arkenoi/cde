@@ -48,6 +48,10 @@ ROLE_NAME = {'files': 'File manager', 'terminal': 'Terminal',
 GENERIC = {'terminal': 'qubes-run-terminal.desktop', 'files': 'qubes-open-file-manager.desktop'}
 #: drawer file names of the default layout (GenDefaultDrawersAndLayout.py) -> role
 DRAWER_ROLE = {'FileManager': 'files', 'TerminalEmulator': 'terminal', 'Internet': 'browser'}
+#: the panel's own entries for the four buttons (CdePanel/applications; offered in Choose
+#: Application > CDE Apps): a launcher with one of them has its role whatever its drawer
+CDE_ROLE_ENTRY = {'cdemotif-web-browser.desktop': 'browser', 'cdemotif-file-manager.desktop': 'files',
+                  'cdemotif-terminal.desktop': 'terminal', 'cdemotif-calendar.desktop': 'calendar'}
 #: Qubes label colours (qubes-core-admin defaults), for the sandbox test hook
 LABELS = {'red': '#cc0000', 'orange': '#f57900', 'yellow': '#edd400', 'green': '#73d216',
           'gray': '#555753', 'blue': '#3465a4', 'purple': '#75507b', 'black': '#000000'}
@@ -635,7 +639,8 @@ def _write_entry(qi, app, tint=True):
 # ---------------------------------------------------------------- what the panel asks
 def role_of(desktop_path, drawerfile, kind):
     """Which of the four buttons a panel column is: 'files', 'terminal', 'browser',
-    'calendar' or None. The date button is the calendar; a launcher by its drawer's
+    'calendar' or None. The date button is the calendar; a launcher with one of the
+    panel's own entries for them (CDE_ROLE_ENTRY) by that entry, else by its drawer's
     default name, else, for a dom0 app, by its Categories. A launcher pinned to one
     qube's app (X-Qubes-VmName) without such a drawer stays that qube's: it is not one
     of the four buttons. The clock is not one of them either."""
@@ -643,6 +648,9 @@ def role_of(desktop_path, drawerfile, kind):
         return 'calendar' if desktop_path else None
     if kind != 'launcher':
         return None
+    r = CDE_ROLE_ENTRY.get(os.path.basename(desktop_path or ''))
+    if r and not is_qube_entry(desktop_path):
+        return r
     r = DRAWER_ROLE.get(os.path.basename(drawerfile or ''))
     if r:
         return r
@@ -654,8 +662,6 @@ def role_of(desktop_path, drawerfile, kind):
         for role, cat in ROLE_CATEGORY.items():
             if cat in cats:
                 return role
-        if os.path.basename(desktop_path) == 'cdemotif-file-manager.desktop':
-            return 'files'
     return None
 
 
