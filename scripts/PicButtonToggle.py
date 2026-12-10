@@ -87,7 +87,8 @@ class PicButtonWorkspace(PicButton):
                import WindowList
                n=self.workspacenr
                name=self.opts.workspacelabels[n] if n<len(self.opts.workspacelabels) else str(n)
-               col=Globals.colorshash['bg_color_'+str(self.opts.workspacecolors[n])]
+               import WorkspaceColors
+               col=WorkspaceColors.colorset(self.opts,n)['bg']
                WindowList.show_for(self, n-1, 5, name, col)
            except Exception as ex:
                print('window list: '+repr(ex))
@@ -96,7 +97,8 @@ class PicButtonWorkspace(PicButton):
            import WorkspacePreview
            n=self.workspacenr
            name=self.opts.workspacelabels[n] if n<len(self.opts.workspacelabels) else str(n)
-           col=Globals.colorshash['bg_color_'+str(self.opts.workspacecolors[n])]
+           import WorkspaceColors
+           col=WorkspaceColors.colorset(self.opts,n)['bg']
            WorkspacePreview.popup().show_for(self,n-1,name,col)
        except Exception as ex:
            print('workspace preview: '+repr(ex))

@@ -230,6 +230,8 @@ class CdePanel(QtWidgets.QWidget):
         defaultopts=Opts()
         defaultopts.currentpalettefile='Broica.dp'
         defaultopts.defaultworkspacecolor=2
+        defaultopts.workspacetint=0.25      # share of the favorite qube's label colour (WorkspaceColors)
+        defaultopts.workspacespread=True    # workspaces without a favorite kept apart
         defaultopts.initialheight=85 
         defaultopts.environment='xfce'
         defaultopts.saturation=100
@@ -513,18 +515,25 @@ class CdePanel(QtWidgets.QWidget):
         for key in ['pagerbutton','pagerbuttonpressed']:
             gi=Globals.IMG[key]
             pbsrc[key] = self.resourcePng.copy(gi.rect)
+        # each workspace's colours: its colour set with its favorite qube's tone (WorkspaceColors)
+        import WorkspaceColors
+        try:
+            wscs=WorkspaceColors.compute(self.opts)
+            self._wsColourSig=WorkspaceColors.signature(self.opts)
+        except Exception as e:
+            print('workspace colours: %r' % (e,)); wscs={}
         for n in range(1,nw+1):
             for key in ['pagerbutton','pagerbuttonpressed']:
-                wscol=wc[n]
+                cs=wscs.get(n) or WorkspaceColors.palette_set(WorkspaceColors._set_nr(self.opts,n),self.opts)
                 #make copy for each button and replace the colors in that
                 tmppixmap=QtGui.QPixmap(pbsrc[key])
                 #(this is the area surrounding the actual button:)
                 #self.replaceColorsInPixmap(tmppixmap,'#C5B3A8',motifcolors['bg_color_5'])
                 replaceColorsInPixmap(tmppixmap,'#C5B3A8',motifcolors['bg_color_'+str(self.opts.panelcolor)])
                 #(here button itself:
-                replaceColorsInPixmap(tmppixmap,'#8998AB',motifcolors['bg_color_'+str(wscol)])
-                replaceColorsInPixmap(tmppixmap,'#464D54',motifcolors['bs_color_'+str(wscol)])
-                replaceColorsInPixmap(tmppixmap,'#C9D1DA',motifcolors['ts_color_'+str(wscol)])
+                replaceColorsInPixmap(tmppixmap,'#8998AB',cs['bg'])
+                replaceColorsInPixmap(tmppixmap,'#464D54',cs['bs'])
+                replaceColorsInPixmap(tmppixmap,'#C9D1DA',cs['ts'])
                 #label must be inserted here so it will also sharpen/soften workspace label font size workspace font size fontsize
                 #same because size of panel is constant sharpen etc.  uses PIL. can of worms see above 
                 drawTextOnPixmap(wl[n],self.opts.workspacebuttonfontsize,.1,0.05,tmppixmap,self.opts)
@@ -744,6 +753,7 @@ class CdePanel(QtWidgets.QWidget):
         names=Favorites.all_favorite_names(self.opts)
         ok = Favorites.load(names)  # also reads default_dispvm (the browser without favorites)
         self.applyFavorites()       # also after a partial read: unread qubes fail closed
+        self.updateWorkspaceColours()
         if not ok:
             self.favLoadTries+=1
             if self.favLoadTries<=30:          # qubesd may still be starting (login)
@@ -756,12 +766,48 @@ class CdePanel(QtWidgets.QWidget):
         if ({n: Favorites.info(n) for n in names}, Favorites.dvm_info())!=before:
             self.closeFavoriteDrawers()
             self.applyFavorites()
+            self.updateWorkspaceColours()       # a label may have changed
     def favoritesChanged(self):
         """The workspace menu changed a workspace's favorites."""
         import Favorites
         Favorites.load(Favorites.all_favorite_names(self.opts))
         self.closeFavoriteDrawers()
         self.applyFavorites()
+        self.updateWorkspaceColours()
+    def updateWorkspaceColours(self):
+        """Workspace buttons and wallpapers again when a workspace's colours changed (its
+        favorite qube, that qube's label: WorkspaceColors); nothing when they did not. The
+        labels are remembered for the next start (workspacelabelcache), so the workspaces
+        come up in their colours before qubesd answers."""
+        try:
+            import WorkspaceColors
+            seen=WorkspaceColors.labels_now(self.opts)
+            cache=getattr(self.opts,'workspacelabelcache',None)
+            if not isinstance(cache,dict): cache={}
+            if seen and any(cache.get(k)!=v for k,v in seen.items()):
+                cache.update(seen); self.opts.workspacelabelcache=cache
+                self.saveAll()
+            sig=WorkspaceColors.signature(self.opts)
+        except Exception as e:
+            print('workspace colours: %r' % (e,)); return
+        if sig==getattr(self,'_wsColourSig',None): return
+        self.initUpdateResourceImgs()           # sets _wsColourSig
+        for b in getattr(self,'workspaceButtonList',[]): b.update()
+        # only the wallpapers (not the whole theme: GTK, frames, icons): a single pass after
+        # the last change; prepareBackDrops makes again only those whose colours changed
+        if getattr(self.opts,'themeBackdrops','')=='xfce':
+            if not hasattr(self,'_wsBackdropTimer'):
+                self._wsBackdropTimer=QtCore.QTimer(self)
+                self._wsBackdropTimer.setSingleShot(True)
+                self._wsBackdropTimer.timeout.connect(self._redoWorkspaceBackdrops)
+            self._wsBackdropTimer.start(300)
+    def _redoWorkspaceBackdrops(self):
+        try:
+            import ThemeBackdrops
+            ThemeBackdrops.prepareBackDrops(self.opts)
+            ThemeBackdrops.setAllXfBackdrops(self.opts)
+        except Exception as e:
+            print('workspace wallpapers: %r' % (e,))
     def applyFavorites(self, ws=None):
         """Mark and tooltip of the buttons that follow the workspace's primary qube."""
         if ws is None:

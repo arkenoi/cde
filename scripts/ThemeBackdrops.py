@@ -73,6 +73,17 @@ def _colorset(opts,n):
     c=MotifColors.readMotifColors2(opts.ncolors,palettefile)
     return {k:c['%s_color_%d' % (k,n)] for k in ('bg','fg','ts','bs','sel')}
 
+def _wscolors(opts,i):
+    """Workspace i's colours, as its button has them (WorkspaceColors: its colour set,
+    toned toward its favorite qube's label colour)."""
+    try:
+        import WorkspaceColors
+        return WorkspaceColors.colorset(opts,i)
+    except Exception as e:
+        print('workspace colours: %r' % (e,))
+        wc=opts.workspacecolors
+        return _colorset(opts,wc[i] if i<len(wc) else getattr(opts,'defaultworkspacecolor',2))
+
 def _recipe(opts,i,w,h):
     src=opts.workspacebackdrops[i] if i<len(opts.workspacebackdrops) else 'Gradient'
     f=_sourceFile(src)
@@ -80,7 +91,7 @@ def _recipe(opts,i,w,h):
         print('backdrop %s not found, using Gradient' % f)
         src,f='Gradient',None
     mtime=os.path.getmtime(f) if f else 0
-    cs=_colorset(opts,opts.workspacecolors[i])
+    cs=_wscolors(opts,i)
     return (4,src,mtime,tuple(sorted(cs.items())),w,h,logoOn(opts,i),opts.ncolors)
 
 def prepareBackDrops(opts):
@@ -111,7 +122,7 @@ def prepareBackDrops(opts):
             if logoOn(opts,i):
                 import QubesWallpaper
                 png=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.png' % i))
-                cs=_colorset(opts,opts.workspacecolors[i])
+                cs=_wscolors(opts,i)
                 if QubesWallpaper.compose(png,png,cs,w,h):_fullscreen.add(i)
             _made[i]=r
         except Exception as e:
@@ -174,7 +185,7 @@ def prepareBackdrop(opts,i,backdropsrc,wscol,w,h):
     import QubesWallpaper
     backdropoutpng=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.png' % i))
     if backdropsrc=='Gradient':
-        cs=_colorset(opts,wscol)
+        cs=_wscolors(opts,i)
         QubesWallpaper.dither_gradient(w,h,[cs['bg'],cs['sel'],cs['bs']]).save(backdropoutpng,'PNG')
         _fullscreen.add(i)
         return None
@@ -189,7 +200,7 @@ def prepareBackdrop(opts,i,backdropsrc,wscol,w,h):
     backdropin=_sourceFile(backdropsrc)
     backdropoutxpm=os.path.normpath(os.path.join(Globals.backdropdir,'BACKDROP%d.xpm' % i))
     if not os.path.exists(backdropin):raise ValueError('no backdrop %s' % backdropin)
-    colorizeSynced(backdropin,backdropoutxpm,_colorset(opts,wscol))
+    colorizeSynced(backdropin,backdropoutxpm,_wscolors(opts,i))
     #'-limit thread 1': convert self-parallelizes across every core by default, so
     #6 running at once just thrash each other; pinning each to one thread lets the
     #6 concurrent jobs fill the cores properly.
