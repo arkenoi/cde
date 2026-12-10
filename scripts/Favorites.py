@@ -639,6 +639,26 @@ def _write_entry(qi, app, tint=True):
 
 
 # ---------------------------------------------------------------- what the panel asks
+def cde_role(desktop_path):
+    """The role of one of the panel's own entries for the five buttons (CDE_ROLE_ENTRY),
+    wherever it is (a button or a drawer), or None. Never for a qube's entry."""
+    r = CDE_ROLE_ENTRY.get(os.path.basename(desktop_path or ''))
+    return r if r and not is_qube_entry(desktop_path) else None
+
+
+def role_hint(opts, ws, role, own):
+    """What an entry with this role starts on workspace ws, as a tooltip line, or None
+    when it starts its own app."""
+    if not redirects(opts, ws, role, own):
+        return None
+    t = target(opts, ws, role, like_name(own), own)
+    if t:
+        if t[1].get('default_dvm'):
+            return 'In a new disposable of %s, the default disposable template' % t[1]['name']
+        return 'Primary favorite qube of this workspace: %s' % t[1]['name']
+    return no_target_reason(opts, ws, role, own) + '\nOn this workspace it starts nothing.'
+
+
 def role_of(desktop_path, drawerfile, kind):
     """Which of the five buttons a panel column is: 'files', 'terminal', 'browser',
     'mail', 'calendar' or None. The date button is the calendar; a launcher with one of the
@@ -650,8 +670,8 @@ def role_of(desktop_path, drawerfile, kind):
         return 'calendar' if desktop_path else None
     if kind != 'launcher':
         return None
-    r = CDE_ROLE_ENTRY.get(os.path.basename(desktop_path or ''))
-    if r and not is_qube_entry(desktop_path):
+    r = cde_role(desktop_path)
+    if r:
         return r
     r = DRAWER_ROLE.get(os.path.basename(drawerfile or ''))
     if r:

@@ -38,6 +38,8 @@ import shutil
 #: added and removed from the right-click menus; a drawer with no entries shows it as a
 #: placeholder (not saved), so it stays a visible drop target.
 INSTALL_ICON=os.path.expanduser('~/.local/share/applications/cdemotif-install-icon.desktop')
+_boxes = []    # message boxes of drawer entries kept open while no panel owns them
+
 def isInstallIcon(path):
     return os.path.basename(path or '')=='cdemotif-install-icon.desktop'
 
@@ -290,8 +292,28 @@ class Drawer(QtWidgets.QWidget):
         a = menu.addAction("Add Install Icon")
         a.setEnabled(os.path.isfile(INSTALL_ICON))
         return a
+    def addAppMenu(self, menu):
+        """An 'Add Application' submenu, filled when first opened: the panel's chooser
+        (CDE Apps, Apps, Templates, Service qubes, System tools, as Choose Application).
+        Returns the list keeping its submenus; a picked action has a 'desktop' property."""
+        chooser = []
+        sub = menu.addMenu("Add Application")
+        def fill():
+            if not chooser:
+                import QubesMenu
+                chooser.extend(QubesMenu.chooser_menus(sub))
+        sub.aboutToShow.connect(fill)
+        return chooser
+    def addPicked(self, chooser, action):
+        """Add the entry picked in addAppMenu's submenu, if one was. True if so."""
+        picked = action.property('desktop') if (chooser and action is not None) else None
+        if picked:
+            self.addEntries([picked])
+            return True
+        return False
     def contextMenu(self, pos):
         menu = QtWidgets.QMenu(self)
+        chooser = self.addAppMenu(menu)
         paste = menu.addAction("Paste")
         paste.setEnabled(bool(self.clipboardEntries()))
         menu.addSeparator()
@@ -300,7 +322,10 @@ class Drawer(QtWidgets.QWidget):
         close = menu.addAction("Close Drawer")
         closeall = menu.addAction("Close All Drawers")
         action = menu.exec_(pos)
-        if action == paste:
+        menu.deleteLater()      # with it the Add Application tree (a menu per qube)
+        if self.addPicked(chooser, action):
+            pass
+        elif action == paste:
             self.addEntries(self.clipboardEntries())
         elif action == slot:
             self.setInstallIcon(not self.hasInstallIcon())
@@ -583,6 +608,11 @@ class DrawerEntry1(DrawerEntryBase):
         self._qmenu=None
         # tooltip: the entry's description; the command only if there is none
         self.setToolTip(Favorites.shown(desktopentrypath, d.getComment() or self.command, 120))
+        # the panel's own Web browser, Email client, ... entries follow the favorite qubes
+        # here as on a button (runRoleEntry); say where this one goes on this workspace
+        # (worked out when the tooltip is shown: drawers stay open across workspaces)
+        self.cdeRole=Favorites.cde_role(desktopentrypath)
+        self.baseTip=self.toolTip()
         if self.qubesmenu: self.labeltext+='  \u25b8'
         self.hoverTimer=QtCore.QTimer(self); self.hoverTimer.setSingleShot(True)
         self.hoverTimer.timeout.connect(self.openQubesMenu)
@@ -648,6 +678,7 @@ class DrawerEntry1(DrawerEntryBase):
     def contextMenuEvent(self, event):
         print('context')
         menu = QtWidgets.QMenu(self)
+        chooser = self.parent().addAppMenu(menu)
         copy = menu.addAction("Copy")
         paste = menu.addAction("Paste")
         paste.setEnabled(bool(self.parent().clipboardEntries()))
@@ -658,6 +689,11 @@ class DrawerEntry1(DrawerEntryBase):
         close= menu.addAction("Close Drawer")
         closeall= menu.addAction("Close All Drawers")
         action = menu.exec_(self.mapToGlobal(event.pos()))
+        menu.deleteLater()      # with it the Add Application tree (a menu per qube)
+        if action is None:
+            return
+        if self.parent().addPicked(chooser, action):
+            return
         if action == copy:
             md = QtCore.QMimeData()
             md.setUrls([QtCore.QUrl.fromLocalFile(self.desktopentrypath)])
@@ -767,10 +803,28 @@ class DrawerEntry1(DrawerEntryBase):
             m.setStyle(self._style); m.setFont(font)
             if pal: m.setPalette(pal)
             m.installEventFilter(self)
+    def event(self, ev):
+        if (ev.type() == QtCore.QEvent.ToolTip and getattr(self, 'cdeRole', None) and not self.favorite):
+            import Favorites
+            try:
+                hint = Favorites.role_hint(self.opts, Favorites.current_workspace(), self.cdeRole, self.desktopentrypath)
+            except Exception as e:
+                print('favorite qubes: drawer entry %s: %r' % (self.desktopentrypath, e)); hint = None
+            self.setToolTip(self.baseTip + ('\n' + hint if hint else ''))
+        return super(DrawerEntry1, self).event(ev)
     def openWindowsMenu(self):
         """The app's running windows (any qube) to the right of the entry, + New Window."""
         if self.qubesmenu or (self._qmenu is not None and self._qmenu.isVisible()): return
         if not self.isVisible(): return
+        if getattr(self, 'cdeRole', None) and not self.favorite:
+            # a role entry that starts a favorite qube's app (or nothing) here: dom0's
+            # windows of its own app and "New Window" would not be what a click does
+            try:
+                import Favorites
+                if Favorites.redirects(self.opts, Favorites.current_workspace(), self.cdeRole, own=self.desktopentrypath):
+                    return
+            except Exception:
+                return
         try:
             import WinTasks as WT
             wins=WT.windows_for_entry(self.desktopentrypath)
@@ -850,6 +904,9 @@ class DrawerEntry1(DrawerEntryBase):
                 try: b.clicked.disconnect() 
                 except Exception: pass
                 b.clicked.connect(b.openfun)
+        if getattr(self, 'cdeRole', None) and not self.favorite:
+            self.runRoleEntry(self.cdeRole)
+            return
         if self.favorite:
             import Favorites
             path = self.desktopentrypath
@@ -869,6 +926,49 @@ class DrawerEntry1(DrawerEntryBase):
             Favorites.launch(path)
             return
         WorkspaceFuncs.RunDesktopEntry(self.desktopentrypath)
+    def runRoleEntry(self, role):
+        """One of the panel's own entries for the five buttons (Web browser, Email client,
+        File manager, Terminal, Calendar): it starts what such a button starts on this
+        workspace: the primary favorite qube's app, the browser in a new disposable of
+        the default disposable template, or its own app where the button would. When the
+        button would start nothing, so does the entry, and it says why (fail closed)."""
+        import Favorites
+        own = self.desktopentrypath
+        opts = self.opts
+        try:
+            ws = Favorites.current_workspace()
+            if not Favorites.redirects(opts, ws, role, own=own):
+                WorkspaceFuncs.RunDesktopEntry(own)
+                return
+            like = Favorites.like_name(own)
+            t = Favorites.target(opts, ws, role, like, own=own)
+            if ((t is None or t[1].get('default_dvm')) and Favorites._dvm_applies(opts, ws, role, own)
+                    and Favorites.recheck_default_dvm(opts)):
+                # default_dispvm changed since the last read: start from the new one, and
+                # bring the buttons' marks and the role drawers up to date
+                t = Favorites.target(opts, ws, role, like, own=own)
+                panel = getattr(Globals, 'cdepanel', None)
+                if panel is not None:
+                    QtCore.QTimer.singleShot(0, panel.closeFavoriteDrawers)
+                    panel.applyFavorites(ws)
+            if t and Favorites.launch(t[0]):
+                return
+            reason = (Favorites.no_target_reason(opts, ws, role, own=own) if not t
+                      else 'The app of qube %s could not be started.' % t[1]['name'])
+        except Exception as e:
+            reason = 'Could not work out what to start: %r' % (e,)
+        print('favorite qubes: %s drawer entry: nothing started: %s' % (role, reason))
+        panel = getattr(Globals, 'cdepanel', None)
+        # the drawer is closing: the panel owns the box (without one, it is kept here)
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, Favorites.ROLE_NAME.get(role, 'Favorite qube'),
+                                    reason + '\nThis entry starts nothing on this workspace.',
+                                    QtWidgets.QMessageBox.Ok, panel)
+        box.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        box.setModal(False)
+        if panel is None:
+            _boxes.append(box)
+            box.finished.connect(lambda _r, box=box: _boxes.remove(box) if box in _boxes else None)
+        box.show()
 
 def main():
     
