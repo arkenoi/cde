@@ -734,13 +734,28 @@ class CdePanel(QtWidgets.QWidget):
     # FAVORITE QUBES (Favorites.py, WorkspaceMenu.py) ###################################
     def loadFavorites(self):
         import Favorites
+        if getattr(self,'favRefreshTimer',None) is None:
+            # a qube's label, template or disposable setting can change at any time:
+            # read them again every minute so marks, drawers and entries follow (this
+            # also keeps retrying if qubesd never answered at login)
+            self.favRefreshTimer=QtCore.QTimer(self)
+            self.favRefreshTimer.timeout.connect(self.refreshFavoriteQubes)
+            self.favRefreshTimer.start(60000)
         names=Favorites.all_favorite_names(self.opts)
-        if names and not Favorites.load(names):
+        ok = not names or Favorites.load(names)
+        self.applyFavorites()       # also after a partial read: unread qubes fail closed
+        if not ok:
             self.favLoadTries+=1
             if self.favLoadTries<=30:          # qubesd may still be starting (login)
                 QtCore.QTimer.singleShot(10000, self.loadFavorites)
-            return
-        self.applyFavorites()
+    def refreshFavoriteQubes(self):
+        import Favorites
+        names=Favorites.all_favorite_names(self.opts)
+        before={n: Favorites.info(n) for n in names}
+        Favorites.load(names)
+        if any(Favorites.info(n)!=before[n] for n in names):
+            self.closeFavoriteDrawers()
+            self.applyFavorites()
     def favoritesChanged(self):
         """The workspace menu changed a workspace's favorites."""
         import Favorites

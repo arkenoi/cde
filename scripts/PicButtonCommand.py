@@ -60,6 +60,9 @@ def keepsColour(entry, iconfile):
     return False
 
 def resolve_calendar_button_desktop_entry(path):
+    # a qube's entry stays as it is, even when missing: never a dom0 calendar instead
+    if path and Favorites.is_qube_entry(path):
+        return os.path.expanduser(path)
     resolved_path = PicButtonCommandLauncher1.resolve_desktop_entry(path) if path else path
     legacy_basenames = {
         '',
@@ -85,6 +88,8 @@ def resolve_calendar_button_desktop_entry(path):
     def has_exec(desktop_path):
         if not desktop_path or not os.path.isfile(desktop_path):
             return False
+        if Favorites.is_qube_entry(desktop_path):     # a dom0 button never gets a qube's app
+            return False
         try:
             return bool((DesktopEntry.DesktopEntry(desktop_path).getExec() or '').strip())
         except Exception:
@@ -105,11 +110,16 @@ def resolve_calendar_button_desktop_entry(path):
 
     # Final fallback: use DefaultApps to find any installed calendar
     fallback = DefaultApps.get_default_calendar()
-    if fallback:
+    if fallback and not Favorites.is_qube_entry(fallback):
         print(f"Calendar: DefaultApps fallback -> {fallback}")
         return fallback
 
     return resolved_path or ''
+
+def missingToolTip(path):
+    """Tooltip of a button whose .desktop file is missing (kept as it is: see
+    resolve_desktop_entry)."""
+    return 'Application not found:\n' + Favorites.elide(path or '', 120)
 
 class PicButtonCommand(PicButton):
     def __init__(self, filebgtag, filebgpressedtag, fileicon, command, htop, parent):
@@ -179,16 +189,28 @@ class FavoriteRedirect:
             print('favorite qubes: %s button: %r' % (self.favRole, e))
             return None
 
+    def favRedirects(self, ws):
+        """True if this button must not start its own app on workspace ws: it has a role
+        and the workspace has a primary favorite qube, or the workspace cannot be read
+        while favorites are set up at all (fail closed)."""
+        if not self.favRole:
+            return False
+        if ws is None:
+            return bool(Favorites.all_favorite_names(self.opts))
+        return Favorites.primary(self.opts, ws) is not None
+
     def baseToolTip(self):
         """The tooltip the button has without a redirect (its own entry's name, as set
         at creation), read again each time: the button's app may have been changed."""
+        if self.desktopentrypath and not os.path.isfile(self.desktopentrypath):
+            return missingToolTip(self.desktopentrypath)
         try:
-            return DesktopEntry.DesktopEntry(self.desktopentrypath).getName() or 'No name'
+            return Favorites.shown(self.desktopentrypath, DesktopEntry.DesktopEntry(self.desktopentrypath).getName() or 'No name')
         except Exception:
             return self.toolTip()
 
-    def refreshFavorite(self, ws):
-        t = self.favTarget(ws)
+    def showFavorite(self, ws, t):
+        """Mark and tooltip from a computed target t (None: no app for the role)."""
         if t:
             path, qi = t
             try:
@@ -196,18 +218,39 @@ class FavoriteRedirect:
             except Exception:
                 name = path
             self.favColor = qi['color']
-            self.setToolTip('%s\n(primary favorite qube of this workspace: %s)' % (name, qi['name']))
+            self.setToolTip('%s\n(primary favorite qube of this workspace: %s)' % (Favorites.elide(name), qi['name']))
+        elif self.favRedirects(ws):
+            self.favColor = None
+            self.setToolTip('%s\n%s\nOn this workspace this button starts nothing.'
+                            % (self.baseToolTip(), Favorites.no_target_reason(self.opts, ws, self.favRole)))
         else:
             self.favColor = None
             self.setToolTip(self.baseToolTip())
         self.update()
 
+    def refreshFavorite(self, ws):
+        self.showFavorite(ws, self.favTarget(ws))
+
     def runFavorite(self):
-        """Start the primary favorite's app if this workspace redirects; True if it did."""
-        t = self.favTarget()
-        if not t:
+        """Start the primary favorite's app if this workspace redirects. True if the
+        click is dealt with: the app started, or nothing started because the workspace
+        redirects but there is no app to start (never the button's own app then)."""
+        ws = Favorites.current_workspace()
+        if not self.favRedirects(ws):
             return False
-        Favorites.launch(t[0])
+        t = self.favTarget(ws)
+        self.showFavorite(ws, t)        # mark and tooltip from what this click does
+        if t and Favorites.launch(t[0]):
+            return True
+        reason = (Favorites.no_target_reason(self.opts, ws, self.favRole) if not t
+                  else 'The app of qube %s could not be started.' % t[1]['name'])
+        print('favorite qubes: %s button: nothing started: %s' % (self.favRole, reason))
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, 'Favorite qube',
+                                    reason + '\nThis button starts nothing on this workspace.',
+                                    QtWidgets.QMessageBox.Ok, self)
+        box.setAttribute(QtCore.Qt.WA_DeleteOnClose)
+        box.setModal(False)
+        box.show()
         return True
 
     def paintFavMark(self, painter):
@@ -233,9 +276,14 @@ class FavoriteRedirect:
 class PicButtonCommandLauncher1(FavoriteRedirect, PicButtonCommand):
     @staticmethod
     def resolve_desktop_entry(path):
-        """Resolve a .desktop file path, searching snap/flatpak dirs if not found."""
+        """Resolve a .desktop file path, searching snap/flatpak dirs if not found.
+        Never across the dom0/qube boundary: a missing qube entry stays as it is (no
+        dom0 app, no other qube's app instead), and a missing dom0 entry is only ever
+        replaced by a dom0 entry. Unresolved, the path stays (and is saved) as it was."""
         path = os.path.expanduser(path) if path else path
         if not path or os.path.isfile(path):
+            return path
+        if Favorites.is_qube_entry(path):
             return path
         basename = os.path.basename(path)
         appname = re.sub(r'\.desktop$', '', basename).lower()
@@ -252,12 +300,12 @@ class PicButtonCommandLauncher1(FavoriteRedirect, PicButtonCommand):
                 continue
             #exact basename match
             candidate = os.path.join(d, basename)
-            if os.path.isfile(candidate):
+            if os.path.isfile(candidate) and not Favorites.is_qube_entry(candidate):
                 return candidate
             #fuzzy match for snap (firefox_firefox.desktop) and flatpak (org.mozilla.firefox.desktop)
             try:
                 for f in os.listdir(d):
-                    if not f.endswith('.desktop'):
+                    if not f.endswith('.desktop') or f.startswith(Favorites.QUBE_PREFIXES):
                         continue
                     fname = re.sub(r'\.desktop$', '', f).lower()
                     #snap: take part after last underscore
@@ -270,12 +318,15 @@ class PicButtonCommandLauncher1(FavoriteRedirect, PicButtonCommand):
                         fname_short = fname_short.split('.')[-1]
                     if fname_short == appname:
                         resolved = os.path.join(d, f)
+                        if Favorites.is_qube_entry(resolved):
+                            continue
                         return resolved
             except OSError:
                 continue
         # DefaultApps fallback: infer category from the .desktop name
         fallback = DefaultApps.resolve_or_fallback(path)
-        if fallback and fallback != path and os.path.isfile(fallback):
+        if (fallback and fallback != path and os.path.isfile(fallback)
+                and not Favorites.is_qube_entry(fallback)):
             print(f"resolve_desktop_entry: DefaultApps fallback '{path}' -> '{fallback}'")
             return fallback
         return path
@@ -310,8 +361,11 @@ class PicButtonCommandLauncher1(FavoriteRedirect, PicButtonCommand):
                 parent
             )
             
-            # Set tooltip with fallback
-            self.setToolTip(d.getName() or 'No name')
+            # Set tooltip with fallback (a missing file reads as an empty entry)
+            if desktopentrypath and not os.path.isfile(desktopentrypath):
+                self.setToolTip(missingToolTip(desktopentrypath))
+            else:
+                self.setToolTip(Favorites.shown(desktopentrypath, d.getName() or 'No name'))
             
             # Load icon with error handling
             self.imgicon = QtGui.QPixmap()
@@ -342,7 +396,8 @@ class PicButtonCommandLauncher1(FavoriteRedirect, PicButtonCommand):
                 parent
             )
             self.imgicon = QtGui.QPixmap(self.default_icon)
-            self.setToolTip('Error loading application')
+            self.setToolTip(missingToolTip(desktopentrypath) if desktopentrypath and not os.path.isfile(desktopentrypath)
+                            else 'Error loading application')
         
         # Common setup
         self.setAcceptDrops(True)
@@ -449,7 +504,7 @@ class PicButtonCommandLauncher1(FavoriteRedirect, PicButtonCommand):
             self.fileicon = iconfile
 
             # Update tooltip
-            self.setToolTip((x.getName() or 'No name').strip())
+            self.setToolTip(Favorites.shown(filename, (x.getName() or 'No name').strip()))
 
         except Exception as e:
             print(f"Error processing desktop file {filename}: {e}")

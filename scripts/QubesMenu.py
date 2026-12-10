@@ -189,14 +189,30 @@ def qube_apps(section, q, apps):
             cmd = a["nondisp_exec"] if a["disposable"] else a["exec"]
             if a["disposable"] and any(b["vm"] == q["parent"] and not b["disposable"] and b["name"] == a["name"] for b in apps):
                 continue
-            if len(cmd) >= 6 and cmd[5] == q["parent"]:
-                items.append((a["name"], a["icon"], cmd[:5] + [q["name"]] + cmd[6:], None, a["path"]))
+            run = for_running_dispvm(cmd, q["parent"], q["name"])
+            if run:
+                items.append((a["name"], a["icon"], run, None, a["path"]))
     items.sort(key=lambda i: i[0].lower())
     settings = next((a for a in apps if a["file"] == "org.qubes-os.qubes-vm-settings._" + escaped(q["name"]) + ".desktop"), None)
     if settings:
         items.append(None)
         items.append(("Qube Settings", "qubes-customize", settings["exec"], settings["path"]))
     return items
+
+
+def for_running_dispvm(cmd, parent, name):
+    """The argv of a disposable template's app command (as receive.py writes it) with the
+    qube replaced by the running disposable `name`, or None if it is not one of those:
+      qvm-run -q -a --service -- <parent> qubes.StartApp+<app>   (qube at index 5)
+      qvm-run -q -a <parent> -- <command>                        (appmenus-legacy, index 3)"""
+    if not cmd:
+        return None
+    if (len(cmd) == 7 and cmd[:5] == ["qvm-run", "-q", "-a", "--service", "--"]
+            and cmd[5] == parent and cmd[6].startswith("qubes.StartApp+")):
+        return cmd[:5] + [name] + cmd[6:]
+    if len(cmd) == 6 and cmd[:3] == ["qvm-run", "-q", "-a"] and cmd[3] == parent and cmd[4] == "--":
+        return cmd[:3] + [name] + cmd[4:]
+    return None
 
 
 def system_groups(apps):
@@ -525,11 +541,15 @@ def decorate_dom0(sub):
 
 
 def add_items(menu, items):
+    from Favorites import elide, is_qube_entry   # a qube's app name may be ~1000 characters
     for it in items:
         if it is None:
             menu.addSeparator()
             continue
         label, ic, cmd = it[:3]
+        src = (it[4] if len(it) > 4 and it[4] else None) or (it[3] if len(it) > 3 else None)
+        if not src or is_qube_entry(src):
+            label = elide(label)
         act = menu.addAction(icon(ic, it[3] if len(it) > 3 else None), label.replace("&", "&&"))
         act.setData(cmd)
         if len(it) > 3 and it[3]:

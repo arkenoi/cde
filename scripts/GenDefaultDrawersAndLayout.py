@@ -159,6 +159,7 @@ import sys
 import Globals
 import platform_utils
 import DefaultApps
+import Favorites
 
 #https://standards.freedesktop.org/menu-spec/latest/apas02.html
 applications_dirs = platform_utils.get_applications_dirs()
@@ -449,6 +450,8 @@ def _cal_is_calendar_desktop(path):
     base = os.path.basename(path)
     if base.startswith('cdemotif-'):          # the app's own wrappers, handled separately
         return False
+    if Favorites.is_qube_entry(path):         # a qube's app is never the clock/date app
+        return False
     if _cal_is_blocked(base):
         return False
     # name match is cheap (no file read); category is the general 'any valid calendar' signal
@@ -500,6 +503,10 @@ def generate(scriptpath,nitems):
         for dtf in dtFiles:
             # the panel's own launchers (Install Icon, app finder wrappers, ...) are not apps
             skipFlag = os.path.basename(dtf).startswith('cdemotif-')
+            # nor are qubes' apps: their names and categories come from the qube; the
+            # user adds them explicitly (Qubes menu, Choose Application, favorites)
+            if not skipFlag and Favorites.is_qube_entry(dtf):
+                skipFlag = True
             for ifn in ignoreList:
                 if dtf.find(ifn) >= 0:
                     skipFlag = True
@@ -646,7 +653,7 @@ def generate(scriptpath,nitems):
         da_cat = _CATEGORY_TO_DEFAULTAPPS.get(key)
         if da_cat:
             fallback = DefaultApps.get_default_app(da_cat)
-            if fallback:
+            if fallback and not Favorites.is_qube_entry(fallback):
                 print(f'Layout: DefaultApps fallback for {key} -> {fallback}')
                 return fallback+' '+key
         return 'NOAPP '+key
@@ -656,7 +663,7 @@ def generate(scriptpath,nitems):
     #category scan when no default is resolvable.
     def browserentry(key):
         default = DefaultApps.get_default_app('browser')
-        if default:
+        if default and not Favorites.is_qube_entry(default):
             print('Layout: default browser -> '+default)
             return default+' '+key
         return drawerentry(key)

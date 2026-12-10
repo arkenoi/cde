@@ -560,7 +560,10 @@ class DrawerEntry1(DrawerEntryBase):
         self.isInstallIcon=isInstallIcon(desktopentrypath)
 
         d=DesktopEntry.DesktopEntry(desktopentrypath)
-        self.labeltext=d.getName()
+        import Favorites
+        # a qube's app name is up to ~1000 characters: cut it, the drawer is as wide as its
+        # widest label ('<qube>: ' comes first and stays)
+        self.labeltext=Favorites.shown(desktopentrypath, d.getName())
         if primary: self.labeltext='\u2605 '+self.labeltext   # the workspace's primary qube
         self.command=d.getExec()
         icon=d.getIcon()#'desktopentry' icon without path and extension
@@ -571,7 +574,7 @@ class DrawerEntry1(DrawerEntryBase):
         self.qubesmenu=d.get('X-CDE-QubesMenu') or None
         self._qmenu=None
         # tooltip: the entry's description; the command only if there is none
-        self.setToolTip(d.getComment() or self.command)
+        self.setToolTip(Favorites.shown(desktopentrypath, d.getComment() or self.command, 120))
         if self.qubesmenu: self.labeltext+='  \u25b8'
         self.hoverTimer=QtCore.QTimer(self); self.hoverTimer.setSingleShot(True)
         self.hoverTimer.timeout.connect(self.openQubesMenu)
