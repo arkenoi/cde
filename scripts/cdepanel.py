@@ -237,6 +237,7 @@ class CdePanel(QtWidgets.QWidget):
         defaultopts.fontStyle='Book'
         defaultopts.fontSize=14
         defaultopts.workspacebuttonfontsize=12
+        defaultopts.workspacepreview=True   # hovering a workspace button shows its windows
         defaultopts.titlefontfactor=.65
         defaultopts.fontantialias=True
         defaultopts.greyicons=True
