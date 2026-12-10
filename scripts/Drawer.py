@@ -44,12 +44,13 @@ class Drawer(QtWidgets.QWidget):
     instancelist = []
     #def __init__(self, drawerfile,  opts, parent=None):
     #need reference to mainwindow/cdepanel.. maybe do different later
-    def __init__(self, drawerfile,  opts, mainwindow=None, parent=None, favRole=None, favLike=None): #hm yes yes
+    def __init__(self, drawerfile,  opts, mainwindow=None, parent=None, favRole=None, favLike=None, favOwn=None): #hm yes yes
         super(Drawer, self).__init__(parent)
         self.opts=opts
         self.drawerfile=drawerfile
         self.favRole=favRole        # file manager / terminal / browser / calendar drawer
         self.favLike=favLike
+        self.favOwn=favOwn          # the button's own entry (a pinned qube app keeps it)
         #set in cdepanel, change later
         if mainwindow:self.mainwindow=mainwindow
         #set drawer sticky  on all desktops #entry only appears in window list after some time so use timer :
@@ -83,7 +84,8 @@ class Drawer(QtWidgets.QWidget):
             return
         try:
             import Favorites
-            entries=Favorites.drawer_entries(self.opts, Favorites.current_workspace(), self.favRole, self.favLike)
+            entries=Favorites.drawer_entries(self.opts, Favorites.current_workspace(), self.favRole, self.favLike,
+                                             self.favOwn)
         except Exception as e:
             print('favorite qubes: drawer: %r' % (e,))
             return
@@ -99,8 +101,13 @@ class Drawer(QtWidgets.QWidget):
                 continue
             ex.noSave=True
             ex.favorite=True
-            ex.setToolTip(('Primary favorite qube' if primary else 'Favorite qube')
-                          +' of this workspace: '+qi['name']+'\n(set in the workspace button\'s right-click menu)')
+            ex.defaultDvm=bool(qi.get('default_dvm'))
+            if qi.get('default_dvm'):
+                ex.setToolTip('In a new disposable of '+qi['name']+', the default disposable template'
+                              +'\n(this workspace has no favorite qubes)')
+            else:
+                ex.setToolTip(('Primary favorite qube' if primary else 'Favorite qube')
+                              +' of this workspace: '+qi['name']+'\n(set in the workspace button\'s right-click menu)')
             self.favPaths.add(path)
     #add drawerentries from drawer file to the drawer. Each line contains a freedesktop desktopentry path
     def addEntriesFromDrawerFile(self):
@@ -844,7 +851,21 @@ class DrawerEntry1(DrawerEntryBase):
                 b.clicked.connect(b.openfun)
         if self.favorite:
             import Favorites
-            Favorites.launch(self.desktopentrypath)
+            path = self.desktopentrypath
+            if getattr(self, 'defaultDvm', False):
+                # the default disposable's browser: start from the current default_dispvm
+                d = drawer
+                if Favorites.recheck_default_dvm(d.opts):
+                    t = Favorites.target(d.opts, Favorites.current_workspace(), d.favRole, d.favLike, d.favOwn)
+                    panel = getattr(Globals, 'cdepanel', None)
+                    if panel is not None:
+                        QtCore.QTimer.singleShot(0, panel.closeFavoriteDrawers)
+                        panel.applyFavorites()
+                    if not t:
+                        print('favorite qubes: default disposable browser: nothing started')
+                        return
+                    path = t[0]
+            Favorites.launch(path)
             return
         WorkspaceFuncs.RunDesktopEntry(self.desktopentrypath)
 

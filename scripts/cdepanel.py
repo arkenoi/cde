@@ -742,7 +742,7 @@ class CdePanel(QtWidgets.QWidget):
             self.favRefreshTimer.timeout.connect(self.refreshFavoriteQubes)
             self.favRefreshTimer.start(60000)
         names=Favorites.all_favorite_names(self.opts)
-        ok = not names or Favorites.load(names)
+        ok = Favorites.load(names)  # also reads default_dispvm (the browser without favorites)
         self.applyFavorites()       # also after a partial read: unread qubes fail closed
         if not ok:
             self.favLoadTries+=1
@@ -751,9 +751,9 @@ class CdePanel(QtWidgets.QWidget):
     def refreshFavoriteQubes(self):
         import Favorites
         names=Favorites.all_favorite_names(self.opts)
-        before={n: Favorites.info(n) for n in names}
+        before=({n: Favorites.info(n) for n in names}, Favorites.dvm_info())
         Favorites.load(names)
-        if any(Favorites.info(n)!=before[n] for n in names):
+        if ({n: Favorites.info(n) for n in names}, Favorites.dvm_info())!=before:
             self.closeFavoriteDrawers()
             self.applyFavorites()
     def favoritesChanged(self):
@@ -1865,14 +1865,15 @@ class CdePanel(QtWidgets.QWidget):
         #'SELF' HERE IS NOT PASSED TO INIT OF QT SUPERCLASS
         # the drawer of a file manager / terminal / browser / calendar button lists the
         # workspace's favorite qubes' apps on top (Favorites.py)
-        role=like=None
+        role=like=own=None
         for l in b.parent().findChildren(PicButtonCommandLauncher1):
             role=l.favRole
             if role:
                 import Favorites
                 like=Favorites.like_name(l.desktopentrypath)
+                own=l.desktopentrypath
                 break
-        self.drawer = Drawer(b.drawerfile,self.opts,self,favRole=role,favLike=like) #b remembers the drawerfile corresponding to drawer that it opened
+        self.drawer = Drawer(b.drawerfile,self.opts,self,favRole=role,favLike=like,favOwn=own) #b remembers the drawerfile corresponding to drawer that it opened
         #self.drawer = Drawer(b.drawerfile,self.opts,self) #dit kan niet dan gaat ie hem parenten
         #store reference to button that was pressed into the drawer object for later reference 
         self.drawer.originatingbutton=b

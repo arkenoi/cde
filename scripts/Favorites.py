@@ -5,8 +5,10 @@
 The first favorite of a workspace is its primary qube. On that workspace the panel's
 file manager, terminal, web browser and calendar buttons start that qube's app for
 the job instead of their own; the drawers of those buttons list the app of every
-favorite qube, primary first, above their own (global) entries. A workspace without
-favorites keeps the button as it is. On a workspace with favorites the button never
+favorite qube, primary first, above their own (global) entries. On a workspace without
+favorites the web browser button starts the browser in a new disposable of the default
+disposable template (default_dispvm; DVM_ROLES) unless the button is pinned to a qube's
+own app; the other buttons keep their own apps. On a workspace with favorites the button never
 falls back to its own app: if the primary qube has no app for it (or its details are
 not known), the click starts nothing and says so (fail closed).
 
@@ -21,8 +23,9 @@ qube's menu first. Entries are the Qubes menu's own .desktop files when Qubes ma
 otherwise they are written like qvm-appmenus writes them into FAV_DIR. Disposable
 templates with the appmenus-dispvm feature start a new disposable, as in the Qubes menu.
 
-Qube details (template chain, label, disposable setting) come from the Admin API once
-(load(), at startup and when favorites change), never on a workspace switch.
+Qube details (template chain, label, disposable setting) and default_dispvm come from
+the Admin API in load(): at startup, when favorites change and every minute (cdepanel);
+default_dispvm is read again at a click on its browser. Never on a workspace switch.
 SPDX-License-Identifier: MIT
 """
 import hashlib
@@ -51,6 +54,8 @@ LABELS = {'red': '#cc0000', 'orange': '#f57900', 'yellow': '#edd400', 'green': '
 
 _info = {}          # qube name -> details dict, or None (no such qube)
 _loaded = False
+_default_dvm = None  # dom0's default_dispvm (qubesd): the browser on workspaces without favorites
+_dvm_read = False    # default_dispvm was read at least once
 
 #: bounds on what a qube controls (number and size of its app templates and icons)
 MAX_SCAN = 2000             # app templates parsed when looking for an app by category
@@ -65,8 +70,8 @@ _APP_RE = re.compile(r'\A[a-zA-Z0-9._-]+\.desktop\Z')
 QUBE_PREFIXES = ('org.qubes-os.vm._', 'org.qubes-os.dispvm._', 'org.qubes-os.qubes-vm-settings._',
                  'cde-qubes-fav.')
 
-_avail_cache = {}   # qube name -> (key, {template file name: path})
-_pick_cache = {}    # (qube name, role, like) -> (key, template file name or None)
+_avail_cache = {}   # (qube name, dispvm) -> (key, {template file name: path})
+_pick_cache = {}    # (qube name, dispvm, role, like) -> (key, template file name or None)
 
 
 def is_qube_entry(path):
@@ -120,13 +125,19 @@ def favorites(opts, nr):
 # ---------------------------------------------------------------- qube details
 def load(names):
     """Read the details of these qubes (Admin API). True when the API answered."""
-    global _loaded
+    global _loaded, _default_dvm, _dvm_read
     names = list(dict.fromkeys(list(names) + _entry_qubes()))
     before = {n: _info.get(n, _UNREAD) for n in names}
+    before[_DVM_KEY] = _default_dvm
     fake = os.environ.get('QUBESMENU_FAKE')          # sandbox test hook (QubesMenu.py)
     if fake:
         import json
         qs = {q['name']: q for q in json.load(open(fake))}
+        _default_dvm = next((q['name'] for q in qs.values() if q.get('default_dispvm')), None)
+        _dvm_read = True
+        if _default_dvm and _default_dvm not in names:
+            names.append(_default_dvm)
+            before.setdefault(_default_dvm, _info.get(_default_dvm, _UNREAD))
         for n in names:
             q = qs.get(n)
             if q is None:
@@ -139,7 +150,8 @@ def load(names):
                 t = (qs.get(t) or {}).get('template')
             _info[n] = {'name': n, 'label': label, 'color': LABELS.get(label, '#808080'),
                         'icon': q.get('icon') or 'appvm-' + label, 'chain': chain,
-                        'dispvm': bool(q.get('dvm_template') and q.get('appmenus_dispvm'))}
+                        'dispvm': bool(q.get('dvm_template') and q.get('appmenus_dispvm')),
+                        'dvm_template': bool(q.get('dvm_template'))}
         _loaded = True
         _after_load(before)
         return True
@@ -150,6 +162,16 @@ def load(names):
     except Exception as e:                  # qubesd not up yet (login) or not reachable
         print('favorite qubes: cannot read qube details: ' + repr(e))
         return False
+    dvm_ok = True
+    try:
+        _default_dvm = _read_default_dvm(app)
+        _dvm_read = True
+    except Exception as e:                  # qubesd not up yet (Qubes() connects lazily)
+        print('favorite qubes: cannot read default_dispvm: %r' % e)
+        dvm_ok = False                      # keep the last value; load() returns False
+    if _default_dvm and _default_dvm not in names:
+        names.append(_default_dvm)
+        before.setdefault(_default_dvm, _info.get(_default_dvm, _UNREAD))
     ok = True
     for n in names:
         try:
@@ -166,18 +188,46 @@ def load(names):
                 except AttributeError:      # no template property (TemplateVM, Standalone)
                     v = None
             try:
-                dispvm = bool(vm.template_for_dispvms) and bool(vm.features.get('appmenus-dispvm', False))
+                dvm_template = bool(vm.template_for_dispvms)
+            except AttributeError:
+                dvm_template = False
+            try:
+                dispvm = dvm_template and bool(vm.features.get('appmenus-dispvm', False))
             except AttributeError:
                 dispvm = False
             _info[n] = {'name': n, 'label': str(vm.label.name),
                         'color': '#' + str(vm.label.color)[-6:], 'icon': str(vm.icon),
-                        'chain': chain, 'dispvm': dispvm}
+                        'chain': chain, 'dispvm': dispvm, 'dvm_template': dvm_template}
         except Exception as e:              # this qube only; the others still work
             print('favorite qubes: cannot read %s: %r' % (n, e))
             ok = False
     _loaded = True
     _after_load(before)
-    return ok
+    return ok and dvm_ok
+
+
+def _read_default_dvm(app):
+    """dom0's default_dispvm (what dom0 itself starts disposables from; it defaults to the
+    global one), else the global default_dispvm; None when unset. Raises if qubesd fails."""
+    try:
+        d = app.domains['dom0'].default_dispvm
+    except (AttributeError, KeyError):
+        d = app.default_dispvm
+    return str(d) if d else None
+
+
+def refresh_default_dvm():
+    """Read default_dispvm again (one Admin API call, at a click); True if it changed (the
+    caller then reloads). False also when it cannot be read."""
+    if os.environ.get('QUBESMENU_FAKE'):
+        return False
+    try:
+        import qubesadmin
+        new = _read_default_dvm(qubesadmin.Qubes())
+    except Exception as e:
+        print('favorite qubes: cannot read default_dispvm: %r' % e)
+        return False
+    return new != _default_dvm
 
 
 def _entry_qubes():
@@ -197,6 +247,7 @@ def _entry_qubes():
 
 
 _UNREAD = object()
+_DVM_KEY = object()     # key of the default_dispvm name in load()'s "before" snapshot
 
 
 def _after_load(before):
@@ -208,7 +259,8 @@ def _after_load(before):
         trim()
     except Exception as e:
         print('favorite qubes: trimming %s: %r' % (FAV_DIR, e))
-    if all(_info.get(n, _UNREAD) == v for n, v in before.items()):
+    if all((_default_dvm if n is _DVM_KEY else _info.get(n, _UNREAD)) == v
+           for n, v in before.items()):
         return
     _avail_cache.clear()
     _pick_cache.clear()
@@ -232,7 +284,7 @@ def trim():
     per = {}
     for f in names:
         if f.startswith('cde-qubes-fav.') and f.endswith('.desktop'):
-            vm = f[len('cde-qubes-fav.') + 1:].split('.', 1)[0]     # d/v + escaped name
+            vm = f[len('cde-qubes-fav.'):].split('.', 1)[0]     # d/v + escaped name
             p = os.path.join(FAV_DIR, f)
             try:
                 per.setdefault(vm, []).append((os.path.getmtime(p), p))
@@ -286,6 +338,9 @@ def prune():
         if vm not in _info:
             continue                        # not a qube whose details we have
         qi = _info[vm]
+        d = dvm_info() if vm == _default_dvm else None
+        if qi and d and _fav_path(d, app) == p:
+            qi = d                          # the browser in a new disposable (see target)
         if _gone(qi, app, p):
             _unlink(p)
         elif _stale(qi, p, e):
@@ -320,8 +375,8 @@ def _unlink(p):
 
 
 def current_workspace():
-    """The workspace shown (1-based), or None if it cannot be read: then the buttons
-    keep their own apps rather than guess a workspace."""
+    """The workspace shown (1-based), or None if it cannot be read: then a button that
+    could be redirected starts nothing rather than guess a workspace (redirects())."""
     try:
         import WorkspaceFuncs
         return WorkspaceFuncs.ewmh.getCurrentDesktop() + 1
@@ -384,7 +439,7 @@ def available(qi):
     """{template file name: path} of every app the qube offers (get_available_filenames).
     Cached until a directory of the chain changes."""
     key = _dirs_key(qi)
-    c = _avail_cache.get(qi['name'])
+    c = _avail_cache.get((qi['name'], qi['dispvm']))
     if key is not None and c and c[0] == key:
         return c[1]
     out = {}
@@ -398,7 +453,7 @@ def available(qi):
             if f.endswith('.desktop') and f not in out:
                 out[f] = os.path.join(d, f)
     if key is not None:
-        _avail_cache[qi['name']] = (key, out)
+        _avail_cache[(qi['name'], qi['dispvm'])] = (key, out)
     return out
 
 
@@ -415,9 +470,12 @@ def _template(qi, app):
 
 
 def _in_menu(qi):
-    prefix = ('org.qubes-os.dispvm.' if qi['dispvm'] else 'org.qubes-os.vm.') + escape(qi['name']) + '.'
+    kinds = ['org.qubes-os.dispvm.' if qi['dispvm'] else 'org.qubes-os.vm.']
+    if qi.get('default_dvm'):               # forced disposable: its menu may be the plain one
+        kinds.append('org.qubes-os.vm.')
+    prefixes = tuple(k + escape(qi['name']) + '.' for k in kinds)
     try:
-        return {f[len(prefix):] for f in os.listdir(APPS) if f.startswith(prefix)}
+        return {f[len(p):] for f in os.listdir(APPS) for p in prefixes if f.startswith(p)}
     except OSError:
         return set()
 
@@ -452,7 +510,7 @@ def pick(qi, role, like=None):
     g = GENERIC.get(role)
     if g and _template(qi, g):
         return g
-    ck = (qi['name'], role, like)
+    ck = (qi['name'], qi['dispvm'], role, like)
     key = _dirs_key(qi)
     c = _pick_cache.get(ck)
     cat = ROLE_CATEGORY[role]
@@ -609,16 +667,66 @@ def primary(opts, ws):
     return favs[0] if favs else None
 
 
-def target(opts, ws, role, like=None):
+#: roles that, on a workspace without favorite qubes, start in a new disposable of the
+#: default disposable template (dom0's default_dispvm) instead of the button's own app
+DVM_ROLES = ('browser',)
+
+
+def default_dvm():
+    """The default disposable template's name (dom0's default_dispvm), or None."""
+    return _default_dvm
+
+
+def dvm_info():
+    """Details of the default disposable template, set to start apps in a new disposable
+    (even without its appmenus-dispvm feature: the default for web browsing), or None."""
+    qi = _info.get(_default_dvm) if _default_dvm else None
+    if not qi or not qi.get('dvm_template'):
+        return None                         # not (or no longer) a disposable template
+    return dict(qi, dispvm=True, default_dvm=True)
+
+
+def _dvm_applies(opts, ws, role, own):
+    """The default disposable is this button's target on workspace ws: a DVM_ROLES button
+    not pinned to a qube's own app, on a workspace without favorites (or, when the
+    workspace cannot be read, when no workspace has favorites)."""
+    if role not in DVM_ROLES or (own and is_qube_entry(own) and os.path.isfile(own)):
+        return False
+    if ws is None:
+        return not all_favorite_names(opts)
+    return not favorites(opts, ws)
+
+
+def redirects(opts, ws, role, own=None):
+    """True if a button with this role (and its own entry own) must not start its own
+    app on workspace ws: the workspace has a primary favorite qube, or the default
+    disposable applies (_dvm_applies), or the workspace cannot be read while favorites
+    are set up (fail closed)."""
+    if not role:
+        return False
+    if _dvm_applies(opts, ws, role, own):
+        return True
+    if ws is None:
+        return bool(all_favorite_names(opts))
+    return primary(opts, ws) is not None
+
+
+def target(opts, ws, role, like=None, own=None):
     """(desktop path, qube details) the button starts on workspace ws, or None: no
-    redirect when primary(opts, ws) is None, else the primary qube has no app for the
-    role (the caller then starts nothing)."""
-    if not role or ws is None:
+    redirect when redirects() is False, else there is no app to start (the caller then
+    starts nothing). With favorites: the primary favorite's app; else, where
+    _dvm_applies, the app in a new disposable of the default disposable template."""
+    if not role:
         return None
-    favs = favorites(opts, ws)
-    if not favs:
+    if _dvm_applies(opts, ws, role, own):
+        qi = dvm_info()
+    elif ws is None:
         return None
-    qi = _info.get(favs[0])
+    else:
+        favs = favorites(opts, ws)
+        if not favs:
+            return None
+        qi = _info.get(favs[0])
     if not qi:
         return None
     app = pick(qi, role, like)
@@ -626,12 +734,27 @@ def target(opts, ws, role, like=None):
     return (path, qi) if path else None
 
 
-def no_target_reason(opts, ws, role):
+def no_target_reason(opts, ws, role, own=None):
     """Why a redirecting button has no target (for the user)."""
-    n = primary(opts, ws)
     what = ROLE_NAME.get(role, role or 'app').lower()
-    if n is None:
+    if _dvm_applies(opts, ws, role, own):
+        if not _dvm_read:
+            return 'The default disposable template has not been read yet (is qubesd running?).'
+        if not _default_dvm:
+            return 'No default disposable template is set (qubes-prefs default_dispvm).'
+        n = _default_dvm
+        if n not in _info:
+            return 'The details of the default disposable template %s have not been read yet (is qubesd running?).' % n
+        if _info[n] is None:
+            return 'The default disposable template %s does not exist.' % n
+        if not _info[n].get('dvm_template'):
+            return 'default_dispvm %s is not a disposable template (template_for_dispvms).' % n
+        return 'The default disposable template %s has no %s app.' % (n, what)
+    if ws is None:
         return 'The current workspace cannot be read.'
+    n = primary(opts, ws)
+    if n is None:
+        return 'This workspace has no favorite qube.'
     if n not in _info:
         return 'The details of qube %s have not been read yet (is qubesd running?).' % n
     if _info[n] is None:
@@ -639,10 +762,25 @@ def no_target_reason(opts, ws, role):
     return 'Qube %s has no %s app.' % (n, what)
 
 
-def drawer_entries(opts, ws, role, like=None):
+def recheck_default_dvm(opts):
+    """At a click that starts the default disposable: read default_dispvm again and, if it
+    changed, reload (the caller then recomputes its target and refreshes the panel).
+    True if it changed."""
+    if not refresh_default_dvm():
+        return False
+    load(all_favorite_names(opts))
+    return True
+
+
+def drawer_entries(opts, ws, role, like=None, own=None):
     """[(desktop path, qube details, primary)] for a role drawer on workspace ws."""
     out = []
-    if not role or ws is None:
+    if not role:
+        return out
+    if _dvm_applies(opts, ws, role, own):
+        t = target(opts, ws, role, like, own)
+        return [(t[0], t[1], True)] if t else []
+    if ws is None:
         return out
     for i, n in enumerate(favorites(opts, ws)):
         qi = _info.get(n)

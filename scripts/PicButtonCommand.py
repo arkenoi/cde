@@ -163,7 +163,8 @@ class ExitButton(PicButtonCommand):
 
 class FavoriteRedirect:
     """The file manager, terminal, web browser and calendar buttons on a workspace with
-    favorite qubes start the primary favorite's app (Favorites.py). The target is worked
+    favorite qubes start the primary favorite's app (Favorites.py); without favorites the
+    web browser starts in a new disposable of the default disposable template. The target is worked
     out again at the click, from the workspace shown then; refreshFavorite() only keeps
     the mark (a corner in the qube's label colour) and the tooltip up to date. The
     button's own desktop entry (desktopentrypath: layout, drag, copy) never changes."""
@@ -184,20 +185,18 @@ class FavoriteRedirect:
         if ws is None:
             ws = Favorites.current_workspace()
         try:
-            return Favorites.target(self.opts, ws, self.favRole, Favorites.like_name(self.desktopentrypath))
+            return Favorites.target(self.opts, ws, self.favRole, Favorites.like_name(self.desktopentrypath),
+                                    own=self.desktopentrypath)
         except Exception as e:
             print('favorite qubes: %s button: %r' % (self.favRole, e))
             return None
 
     def favRedirects(self, ws):
         """True if this button must not start its own app on workspace ws: it has a role
-        and the workspace has a primary favorite qube, or the workspace cannot be read
-        while favorites are set up at all (fail closed)."""
-        if not self.favRole:
-            return False
-        if ws is None:
-            return bool(Favorites.all_favorite_names(self.opts))
-        return Favorites.primary(self.opts, ws) is not None
+        and the workspace has a primary favorite qube, or it is the web browser (a new
+        disposable of the default disposable template without favorites), or the
+        workspace cannot be read while favorites are set up at all (fail closed)."""
+        return Favorites.redirects(self.opts, ws, self.favRole, own=self.desktopentrypath)
 
     def baseToolTip(self):
         """The tooltip the button has without a redirect (its own entry's name, as set
@@ -218,11 +217,16 @@ class FavoriteRedirect:
             except Exception:
                 name = path
             self.favColor = qi['color']
-            self.setToolTip('%s\n(primary favorite qube of this workspace: %s)' % (Favorites.elide(name), qi['name']))
+            if qi.get('default_dvm'):
+                self.setToolTip('%s\n(in a new disposable of %s, the default disposable template)'
+                                % (Favorites.elide(name), qi['name']))
+            else:
+                self.setToolTip('%s\n(primary favorite qube of this workspace: %s)' % (Favorites.elide(name), qi['name']))
         elif self.favRedirects(ws):
             self.favColor = None
             self.setToolTip('%s\n%s\nOn this workspace this button starts nothing.'
-                            % (self.baseToolTip(), Favorites.no_target_reason(self.opts, ws, self.favRole)))
+                            % (self.baseToolTip(), Favorites.no_target_reason(self.opts, ws, self.favRole,
+                                                                              own=self.desktopentrypath)))
         else:
             self.favColor = None
             self.setToolTip(self.baseToolTip())
@@ -239,13 +243,23 @@ class FavoriteRedirect:
         if not self.favRedirects(ws):
             return False
         t = self.favTarget(ws)
+        if ((t is None or t[1].get('default_dvm'))
+                and Favorites._dvm_applies(self.opts, ws, self.favRole, self.desktopentrypath)
+                and Favorites.recheck_default_dvm(self.opts)):
+            # default_dispvm changed since the last read: start from the new one, and bring
+            # the other buttons' marks and the role drawers up to date
+            t = self.favTarget(ws)
+            panel = getattr(Globals, 'cdepanel', None)
+            if panel is not None:
+                panel.closeFavoriteDrawers()
+                panel.applyFavorites(ws)
         self.showFavorite(ws, t)        # mark and tooltip from what this click does
         if t and Favorites.launch(t[0]):
             return True
-        reason = (Favorites.no_target_reason(self.opts, ws, self.favRole) if not t
+        reason = (Favorites.no_target_reason(self.opts, ws, self.favRole, own=self.desktopentrypath) if not t
                   else 'The app of qube %s could not be started.' % t[1]['name'])
         print('favorite qubes: %s button: nothing started: %s' % (self.favRole, reason))
-        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, 'Favorite qube',
+        box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, Favorites.ROLE_NAME.get(self.favRole, 'Favorite qube'),
                                     reason + '\nThis button starts nothing on this workspace.',
                                     QtWidgets.QMessageBox.Ok, self)
         box.setAttribute(QtCore.Qt.WA_DeleteOnClose)
