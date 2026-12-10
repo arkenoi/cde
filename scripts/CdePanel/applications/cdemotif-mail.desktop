@@ -1,0 +1,14 @@
+[Desktop Entry]
+# The panel's email client button (Choose Application > CDE Apps). dom0 has no email
+# client: on a workspace with favorite qubes the button starts the primary favorite's
+# email client (Favorites.py); without favorites it starts nothing and says so. The
+# command itself starts nothing.
+Name=Email Client
+Comment=The favorite qube's email client
+Exec=true
+Icon=cdemotif-mail
+Terminal=false
+StartupNotify=false
+Type=Application
+Categories=Network;Email;
+NoDisplay=true

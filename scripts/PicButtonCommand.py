@@ -173,7 +173,7 @@ class FavoriteRedirect:
 
     @property
     def favRole(self):
-        """'files', 'terminal', 'browser', 'calendar' or None, from the button's current
+        """'files', 'terminal', 'browser', 'mail', 'calendar' or None, from the button's current
         entry and drawer (so it follows a new app chosen for the button)."""
         if not self.favKind:
             return None

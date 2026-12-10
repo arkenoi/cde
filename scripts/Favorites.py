@@ -3,12 +3,13 @@
 """Favorite qubes of a workspace (WorkspaceMenu.py keeps the lists, in tick order).
 
 The first favorite of a workspace is its primary qube. On that workspace the panel's
-file manager, terminal, web browser and calendar buttons start that qube's app for
+file manager, terminal, web browser, email client and calendar buttons start that qube's app for
 the job instead of their own; the drawers of those buttons list the app of every
 favorite qube, primary first, above their own (global) entries. On a workspace without
 favorites the web browser button starts the browser in a new disposable of the default
 disposable template (default_dispvm; DVM_ROLES) unless the button is pinned to a qube's
-own app; the other buttons keep their own apps. On a workspace with favorites the button never
+own app; the email client button (NO_DOM0_ROLES: dom0 has none) starts nothing; the
+other buttons keep their own apps. On a workspace with favorites the button never
 falls back to its own app: if the primary qube has no app for it (or its details are
 not known), the click starts nothing and says so (fail closed).
 
@@ -41,17 +42,18 @@ FAV_DIR = os.path.join(DATA_HOME, 'cde-qubes', 'favorites')
 
 #: role -> desktop Category of the apps for it (freedesktop menu spec)
 ROLE_CATEGORY = {'files': 'FileManager', 'terminal': 'TerminalEmulator',
-                 'browser': 'WebBrowser', 'calendar': 'Calendar'}
+                 'browser': 'WebBrowser', 'mail': 'Email', 'calendar': 'Calendar'}
 ROLE_NAME = {'files': 'File manager', 'terminal': 'Terminal',
-             'browser': 'Web browser', 'calendar': 'Calendar'}
+             'browser': 'Web browser', 'mail': 'Email client', 'calendar': 'Calendar'}
 #: Qubes' generic entries (qubes-core-agent-linux app-menu/, in every template)
 GENERIC = {'terminal': 'qubes-run-terminal.desktop', 'files': 'qubes-open-file-manager.desktop'}
 #: drawer file names of the default layout (GenDefaultDrawersAndLayout.py) -> role
 DRAWER_ROLE = {'FileManager': 'files', 'TerminalEmulator': 'terminal', 'Internet': 'browser'}
-#: the panel's own entries for the four buttons (CdePanel/applications; offered in Choose
+#: the panel's own entries for the five buttons (CdePanel/applications; offered in Choose
 #: Application > CDE Apps): a launcher with one of them has its role whatever its drawer
-CDE_ROLE_ENTRY = {'cdemotif-web-browser.desktop': 'browser', 'cdemotif-file-manager.desktop': 'files',
-                  'cdemotif-terminal.desktop': 'terminal', 'cdemotif-calendar.desktop': 'calendar'}
+CDE_ROLE_ENTRY = {'cdemotif-web-browser.desktop': 'browser', 'cdemotif-mail.desktop': 'mail',
+                  'cdemotif-file-manager.desktop': 'files', 'cdemotif-terminal.desktop': 'terminal',
+                  'cdemotif-calendar.desktop': 'calendar'}
 #: Qubes label colours (qubes-core-admin defaults), for the sandbox test hook
 LABELS = {'red': '#cc0000', 'orange': '#f57900', 'yellow': '#edd400', 'green': '#73d216',
           'gray': '#555753', 'blue': '#3465a4', 'purple': '#75507b', 'black': '#000000'}
@@ -638,12 +640,12 @@ def _write_entry(qi, app, tint=True):
 
 # ---------------------------------------------------------------- what the panel asks
 def role_of(desktop_path, drawerfile, kind):
-    """Which of the four buttons a panel column is: 'files', 'terminal', 'browser',
-    'calendar' or None. The date button is the calendar; a launcher with one of the
+    """Which of the five buttons a panel column is: 'files', 'terminal', 'browser',
+    'mail', 'calendar' or None. The date button is the calendar; a launcher with one of the
     panel's own entries for them (CDE_ROLE_ENTRY) by that entry, else by its drawer's
     default name, else, for a dom0 app, by its Categories. A launcher pinned to one
     qube's app (X-Qubes-VmName) without such a drawer stays that qube's: it is not one
-    of the four buttons. The clock is not one of them either."""
+    of the five buttons. The clock is not one of them either."""
     if kind == 'date':
         return 'calendar' if desktop_path else None
     if kind != 'launcher':
@@ -676,6 +678,9 @@ def primary(opts, ws):
 #: roles that, on a workspace without favorite qubes, start in a new disposable of the
 #: default disposable template (dom0's default_dispvm) instead of the button's own app
 DVM_ROLES = ('browser',)
+#: roles dom0 has no app for (and a new disposable would not suit: an email client
+#: needs its account): on a workspace without favorites the button starts nothing
+NO_DOM0_ROLES = ('mail',)
 
 
 def default_dvm():
@@ -707,10 +712,10 @@ def redirects(opts, ws, role, own=None):
     """True if a button with this role (and its own entry own) must not start its own
     app on workspace ws: the workspace has a primary favorite qube, or the default
     disposable applies (_dvm_applies), or the workspace cannot be read while favorites
-    are set up (fail closed)."""
+    are set up (fail closed). A NO_DOM0_ROLES button always redirects (fail closed)."""
     if not role:
         return False
-    if _dvm_applies(opts, ws, role, own):
+    if _dvm_applies(opts, ws, role, own) or role in NO_DOM0_ROLES:
         return True
     if ws is None:
         return bool(all_favorite_names(opts))

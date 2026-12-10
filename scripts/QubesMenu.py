@@ -609,9 +609,10 @@ def build(section, qubes, apps, running_first=False, chooser=False):
 
 #: Choose Application > CDE Apps: the panel's own entries (CdePanel/applications, and the
 #: ones install-dom0.sh writes), dom0's files in ~/.local/share/applications. First the
-#: four that follow the workspace's favorite qubes (Favorites.CDE_ROLE_ENTRY), then the rest.
-CDE_FOLLOW = [("Web browser", "cdemotif-web-browser.desktop"), ("File manager", "cdemotif-file-manager.desktop"),
-              ("Terminal", "cdemotif-terminal.desktop"), ("Calendar", "cdemotif-calendar.desktop")]
+#: five that follow the workspace's favorite qubes (Favorites.CDE_ROLE_ENTRY), then the rest.
+CDE_FOLLOW = [("Web browser", "cdemotif-web-browser.desktop"), ("Email client", "cdemotif-mail.desktop"),
+              ("File manager", "cdemotif-file-manager.desktop"), ("Terminal", "cdemotif-terminal.desktop"),
+              ("Calendar", "cdemotif-calendar.desktop")]
 CDE_SKIP = ("cdemotif-install-icon.desktop",)     # a drawer helper, not an app
 
 
