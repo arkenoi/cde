@@ -10,6 +10,8 @@ the panel and where the panel's bottom edge was.
 Left end: the panel menu. Right end: restore the full panel. Resting the pointer on
 the rest of the strip unfolds the panel for a peek.
 The strip reserves its own height on screen (an X11 strut).
+With the system tray (SysTray.py), the tray icons ride along in a one-row bump that
+rises out of the middle of the strip; the bump sits over windows, it reserves nothing.
 The push-pin under the panel's lock (PinButton) keeps a peeked panel open.
 """
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -21,14 +23,19 @@ class PanelStrip(QtWidgets.QWidget):
     STRIP = 8       # strip height
     BTN = 26        # end-button width
     HOVER_MS = 350  # resting this long on the strip unfolds the panel for a peek
+    PAD = 6         # the bump's padding around the icon row
 
     def __init__(self, panel):
         super().__init__(None, QtCore.Qt.FramelessWindowHint | QtCore.Qt.WindowStaysOnTopHint)
         self.panel = panel
         self.setAttribute(QtCore.Qt.WA_X11NetWmWindowTypeDock)   # sticky, no focus, kept on top
         self.setWindowTitle('CDE panel (minimized)')
+        self.bump = QtCore.QRect()  # the tray's bump, in widget coordinates (null: none)
+        self.shift = 0          # the bump pushed down by this much while it rises or sinks
+        self.wellw = 0          # width of the icon well in the bump
+        self._watched = None    # the tray whose changes the strip follows
         self.setMouseTracking(True)
-        # resting on the strip (not on the end buttons) unfolds the panel for a peek;
+        # resting on the strip (not on the end buttons or the bump) unfolds the panel for a peek;
         # it folds back once the pointer has left it
         self.hoverTimer = QtCore.QTimer(self)
         self.hoverTimer.setSingleShot(True)
@@ -38,26 +45,93 @@ class PanelStrip(QtWidgets.QWidget):
     def _c(self, k):
         return QtGui.QColor(Globals.colorshash['%s_color_%d' % (k, int(self.panel.opts.panelcolor))])
 
+    def trayColor(self):
+        return self._c('bg')            # the icons sit on the panel colour, as in the panel
+
     # ------------------------------------------------------------ geometry
+    def tray(self):
+        ta = getattr(self.panel, 'trayArea', None)
+        return ta.tray if ta is not None else None
+
+    def bumpLayout(self):
+        """(icons shown, bump width, bump height) for the panel's width: one row of
+        tray icons, never more than half the strip wide; (0, 0, 0) without icons."""
+        tray = self.tray()
+        if tray is None:
+            return 0, 0, 0
+        maxn = max(1, (self.panel.width() // 2) // tray.cell)
+        n = min(len(tray.mapped()), maxn)
+        if not n:
+            return 0, 0, 0
+        return n, n * tray.cell + 4 + 2 * self.PAD, tray.cell + 2 * self.PAD
+
     def targetGeometry(self):
         """The strip's place: the panel's bottom STRIP pixels, so it is always on the
-        same screen, at the same x and as wide as the panel that folded into it."""
+        same screen, at the same x and as wide as the panel that folded into it; with
+        tray icons, as much higher as the bump stands out of it."""
         g = self.panel.geometry()
-        return QtCore.QRect(g.x(), g.y() + g.height() - self.STRIP, g.width(), self.STRIP)
+        H = max(self.STRIP, self.bumpLayout()[2])
+        return QtCore.QRect(g.x(), g.y() + g.height() - H, g.width(), H)
+
+    def trayChanged(self):
+        """Icons came, went or changed size: while folded, the bump follows."""
+        if self.isVisible() and not getattr(self.panel, '_folding', False):
+            self.relayout()
 
     def relayout(self):
+        tray = self.tray()
+        if tray is not None and tray is not self._watched:
+            tray.changed.connect(self.trayChanged)      # whenever the tray came to be
+            self._watched = tray
+        n, bw, bh = self.bumpLayout()
         g = self.targetGeometry()
-        self.setFixedSize(g.width(), g.height())
+        W, H = g.width(), g.height()
+        self.setFixedSize(W, H)
         self.move(g.topLeft())
+        self.wellw = n * tray.cell + 4 if n else 0
+        self.bump = QtCore.QRect((W - bw) // 2, 0, bw, H) if n else QtCore.QRect()
+        self.shift = 0
+        if tray is not None and tray.container is self:
+            tray.layout(self.bump.x() + self.PAD + 2, self.PAD + 1, 1, max(1, n))
+            for ic in tray.visible():
+                ic.cell.setVisible(True)
+        self.setMask(self.maskFor(self.bumpHeight()))
         self.update()
         QtCore.QTimer.singleShot(0, self.setStrut)
 
+    def bumpHeight(self):
+        return 0 if self.bump.isNull() else self.height() - self.STRIP
+
+    def maskFor(self, h):
+        """The strip plus the bottom `h` pixels of the bump (h rises during the fold)."""
+        W, H = self.width(), self.height()
+        region = QtGui.QRegion(0, H - self.STRIP, W, self.STRIP)
+        if not self.bump.isNull() and h > 0:
+            region = region.united(QtGui.QRegion(self.bump.x(), H - self.STRIP - int(h), self.bump.width(), int(h)))
+        return region
+
+    def setRise(self, h):
+        """Animation step: the bump stands `h` pixels out of the strip, its bevelled top
+        edge always showing (it slides out of the strip rather than being uncovered).
+        The icons show once it is all the way up."""
+        if self.bump.isNull():
+            return
+        self.shift = self.bumpHeight() - int(h)
+        tray = self.tray()
+        if tray is not None and tray.container is self:
+            for ic in tray.visible():
+                ic.cell.setVisible(self.shift == 0)
+        self.setMask(self.maskFor(int(h)))
+        self.update()
+
     def strutValues(self):
         """_NET_WM_STRUT_PARTIAL for the strip: the space from the strip's top edge to
-        the bottom of the whole X screen (the root window), along the strip's width."""
+        the bottom of the whole X screen (the root window), along the strip's width.
+        The bump is not reserved."""
         g = self.geometry()
+        top = g.y() + g.height() - self.STRIP
         root = QtWidgets.QApplication.primaryScreen().virtualGeometry()
-        bottom = max(0, root.y() + root.height() - g.y())
+        bottom = max(0, root.y() + root.height() - top)
         return [0, 0, 0, bottom, 0, 0, 0, 0, 0, 0, g.x(), g.x() + g.width() - 1]
 
     def setStrut(self):
@@ -77,17 +151,23 @@ class PanelStrip(QtWidgets.QWidget):
         except Exception as e:
             print('panel strip: strut: ' + repr(e))
 
+    def stripRect(self):
+        return QtCore.QRect(0, self.height() - self.STRIP, self.width(), self.STRIP)
+
     def leftButton(self):
-        return QtCore.QRect(0, 0, self.BTN, self.height())
+        return QtCore.QRect(0, self.height() - self.STRIP, self.BTN, self.STRIP)
 
     def rightButton(self):
-        return QtCore.QRect(self.width() - self.BTN, 0, self.BTN, self.height())
+        return QtCore.QRect(self.width() - self.BTN, self.height() - self.STRIP, self.BTN, self.STRIP)
 
     def onStrip(self, pos):
-        """True on the strip between its end buttons (where resting means: peek)."""
+        """True on the strip between its end buttons and off the tray's bump (where
+        resting means: peek)."""
         if self.leftButton().contains(pos) or self.rightButton().contains(pos):
             return False
-        return self.rect().contains(pos)
+        if not self.bump.isNull() and self.bump.contains(pos):
+            return False
+        return self.stripRect().contains(pos)
 
     # ------------------------------------------------------------ drawing
     def _bevel(self, p, r, up=True, n=2):
@@ -104,8 +184,25 @@ class PanelStrip(QtWidgets.QWidget):
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         bg = self._c('bg')
-        p.fillRect(self.rect(), bg)
-        self._bevel(p, self.rect())
+        tray = self.tray()
+        strip = self.stripRect()
+        p.fillRect(strip, bg)
+        self._bevel(p, strip)
+        if not self.bump.isNull():
+            p.save()
+            if self.shift:      # rising or sinking: it comes out of the strip, not over it
+                p.setClipRect(QtCore.QRect(0, 0, self.width(), strip.y()))
+            bump = self.bump.translated(0, self.shift)
+            p.fillRect(bump, bg)
+            self._bevel(p, bump.adjusted(0, 0, 0, 2))    # open at the bottom: it merges into the strip
+            if self.wellw:
+                well = QtCore.QRect(bump.x() + self.PAD, bump.y() + self.PAD - 1, self.wellw, tray.cell + 4)
+                p.fillRect(well, self.trayColor())
+                self._bevel(p, well, up=False, n=1)
+            p.restore()
+            p.setPen(self._c('bs'))     # the strip's bottom edge runs on under the bump
+            for i in range(2):
+                p.drawLine(self.bump.left(), strip.bottom() - i, self.bump.right(), strip.bottom() - i)
         for r, kind in ((self.leftButton(), 'menu'), (self.rightButton(), 'restore')):
             p.fillRect(r.adjusted(1, 1, -1, -1), bg)
             self._bevel(p, r.adjusted(1, 1, -1, -1), n=1)

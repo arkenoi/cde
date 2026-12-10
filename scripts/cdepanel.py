@@ -1084,7 +1084,7 @@ class CdePanel(QtWidgets.QWidget):
             self.strip=PanelStrip(self)
         # a snapshot of the panel, frame intact, shrinks down into the strip
         ov=self._overlay()
-        ov.setup(self.grab(),self._topBorder(),self.x(),self.y()+self.height())
+        ov.setup(self._grabPanel(),self._topBorder(),self.x(),self.y()+self.height())
         ov.setH(self.height()); ov.show()
         self.hide()
         self._foldAnim(ov.setH,self.height(),PanelStrip.STRIP,self._finishFold,180)
@@ -1098,6 +1098,15 @@ class CdePanel(QtWidgets.QWidget):
     def _topBorder(self):
         try: return max(1,int(Globals.IMG['bordertopsquareunfocussed'].img.height()*Globals.scalefactor))
         except Exception: return 4
+
+    def _grabPanel(self):
+        # with the tray, from the screen: its icons are other programs' windows, which
+        # grab() does not draw
+        if self._tray() is not None:
+            pm=QtWidgets.QApplication.primaryScreen().grabWindow(int(self.winId()))
+            if not pm.isNull() and pm.width()==self.width() and pm.height()==self.height():
+                return pm
+        return self.grab()
 
     def _foldAnim(self,stepfn,start,end,done,ms):
         self._folding=True
@@ -1113,18 +1122,37 @@ class CdePanel(QtWidgets.QWidget):
         anim.start()
 
     def _finishFold(self):
+        tray=self._tray()
+        if tray is not None:
+            tray.move_to(self.strip)    # the icons into the strip's bump
         self.strip.relayout()
+        h=self.strip.bumpHeight()
+        if h: self.strip.setRise(0)
         self.strip.show()
         self._overlay().hide()
         QtCore.QTimer.singleShot(500,partial(WorkspaceFuncs.setWindowSticky,Globals.EXECUTABLE))
+        if h:   # then the bump rises out of the strip
+            self._foldAnim(self.strip.setRise,0,h,self.strip.relayout,120)
 
     def restoreFromStrip(self,peek=False):
         # peek (the pointer rested on the strip): fold back on its own once the
         # pointer has left the panel
         if getattr(self,'_folding',False): return
         if getattr(self,'strip',None) is None or not self.strip.isVisible(): return
-        from PanelStrip import PanelStrip
         self._peek=peek
+        # the tray's bump sinks into the strip first, then the panel unfolds
+        h=self.strip.bumpHeight()
+        if h:
+            self._foldAnim(self.strip.setRise,h,0,self._unfoldPanel,120)
+        else:
+            self._unfoldPanel()
+
+    def _unfoldPanel(self):
+        from PanelStrip import PanelStrip
+        tray=self._tray()
+        if tray is not None:
+            tray.move_to(self.trayArea)     # the icons back into the panel
+            self.trayArea.relayout()
         self.hbox.calcSetLayout()
         self.adjustWidthToMainWidget()
         self.positionBottomCenter()
@@ -1143,6 +1171,8 @@ class CdePanel(QtWidgets.QWidget):
         if self.windowHandle() is not None:     # the attribute reaches Qt's window only at creation
             self.windowHandle().setProperty('_q_showWithoutActivating',peek)
         self.restorePanel(activate=not peek)
+        if self._tray() is not None:
+            self.trayArea.relayout()
         if peek:
             self._peekOut=0
             if getattr(self,'_peekTimer',None) is None:
