@@ -220,8 +220,8 @@ def from_argb(data, w, h, panel=None):
 
 
 def unwhite(data, w, h, thr=190, panel=None, all_white=False):
-    """Icons here arrive drawn on white (qube icons on the Qubes agent's white holder,
-    dom0 icons on our white cell background). Take the white out again:
+    """dom0 icons without real alpha arrive drawn on our white cell background (qube
+    icons go through unholder). Take the white out again:
       - the background region: light pixels (all channels >= thr) connected to the
         icon's edge -- or, for dom0 icons, every pixel;
       - in that region every pixel is un-blended from white ("colour to alpha"): pure
@@ -260,6 +260,58 @@ def unwhite(data, w, h, thr=190, panel=None, all_white=False):
             out[i * 4:i * 4 + 4] = bytes((b, g, r, 255))
     if panel is not None:
         fix_contrast(out, n, panel)
+    return QtGui.QImage(bytes(out), w, h, w * 4, QtGui.QImage.Format_ARGB32).copy()
+
+
+def unholder(data, w, h, Dn=2, floor=0.75, white=250):
+    """A qube's tray icon arrives on the Qubes agent's white 32x32 holder, tinted by the
+    GUI daemon (label hue and saturation, own lightness). Take the white out again:
+      - pure white is the holder -> transparent: the outside and holes inside alike
+        (after the tint, holes and white paint are the same pixels);
+      - every other pixel is un-blended from white ("colour to alpha"): it becomes the
+        label's pure colour at partial opacity, so thin light lines and anti-aliased
+        fringes keep an even colour, and edges stay smooth without white dots or halo;
+      - but light areas deeper than Dn pixels inside the icon get at least `floor`
+        opacity, so a light body doesn't turn see-through.
+    `data` is BGRX; returns a QImage (ARGB32), or None if it is too big to be an icon."""
+    n = w * h
+    if w <= 0 or h <= 0 or n > MAX_ICON_PIXELS:
+        return None
+    px = [(data[i * 4 + 2], data[i * 4 + 1], data[i * 4]) for i in range(n)]
+    pure = [min(p) >= white for p in px]
+    # distance (8-connected rings) to the nearest pure white, the picture's edge
+    # counting as white, capped at Dn + 1
+    far = Dn + 1
+    d = [0 if pure[i] else far for i in range(n)]
+    lay = []
+    for i in range(n):
+        if not pure[i]:
+            y, x = divmod(i, w)
+            if y in (0, h - 1) or x in (0, w - 1) or any(
+                    pure[yy * w + xx] for yy in range(y - 1, y + 2) for xx in range(x - 1, x + 2)):
+                d[i] = 1
+                lay.append(i)
+    for k in range(2, Dn + 1):
+        nxt = []
+        for i in lay:
+            y, x = divmod(i, w)
+            for yy in range(max(0, y - 1), min(h, y + 2)):
+                for xx in range(max(0, x - 1), min(w, x + 2)):
+                    j = yy * w + xx
+                    if d[j] == far:
+                        d[j] = k
+                        nxt.append(j)
+        lay = nxt
+    out = bytearray(n * 4)
+    for i in range(n):
+        if pure[i]:
+            continue
+        r, g, b = px[i]
+        al = 1.0 - min(r, g, b) / 255.0
+        if d[i] > Dn and al < floor:
+            al = floor
+        f = lambda c: max(0, min(255, int(round((c - (1.0 - al) * 255.0) / al))))
+        out[i * 4:i * 4 + 4] = bytes((f(b), f(g), f(r), int(round(al * 255))))
     return QtGui.QImage(bytes(out), w, h, w * 4, QtGui.QImage.Format_ARGB32).copy()
 
 
@@ -645,11 +697,12 @@ class SysTray(QtCore.QObject):
                 raw = ic.xwin.get_image(0, 0, w, h, X.ZPixmap, 0xffffffff)
                 if raw.depth == 32 and not ic.qube:      # dom0 icon with real alpha (ARGB visual)
                     ic.img = from_argb(raw.data, w, h, panel=self.color())
-                else:
-                    # no white fill either; qube icons keep the colours Qubes painted
+                elif ic.qube:
+                    # off the Qubes holder; qube icons keep the colours Qubes painted
                     # (no contrast fix: it would make them look like dom0's own widgets)
-                    ic.img = unwhite(raw.data, w, h, panel=None if ic.qube else self.color(),
-                                     all_white=True)
+                    ic.img = unholder(raw.data, w, h)
+                else:                                    # dom0 icon on our white fill
+                    ic.img = unwhite(raw.data, w, h, panel=self.color(), all_white=True)
             except Exception as e:
                 # e.g. BadMatch while the icon or its cell is not viewable yet: try again
                 ic.retries = getattr(ic, 'retries', 0) + 1
