@@ -75,7 +75,26 @@ class PicButtonWorkspace(PicButton):
        super(PicButtonWorkspace,self).leaveEvent(e)
    def mousePressEvent(self,e):
        self.hidePreview()
+       #clicking the button of the workspace we are on opens its window switcher
+       #(WindowList.py), unless opts.workspaceswitcher is off
+       try:
+           import WorkspaceFuncs
+           self._wasCurrent=(e.button()==QtCore.Qt.LeftButton and getattr(self.opts,'workspaceswitcher',True)
+                             and WorkspaceFuncs.getCurrentWorkspace()==self.workspacenr)
+       except Exception:
+           self._wasCurrent=False
        super(PicButtonWorkspace,self).mousePressEvent(e)
+   def mouseReleaseEvent(self,e):
+       super(PicButtonWorkspace,self).mouseReleaseEvent(e)
+       wasCurrent,self._wasCurrent=getattr(self,'_wasCurrent',False),False
+       if wasCurrent and self.rect().contains(e.pos()):    #the click must end on the button
+           try:
+               import WindowList
+               if WindowList.WT.usable():
+                   name,colorset=self.workspaceLook()
+                   WindowList.show_for(self,self.workspacenr-1,name,colorset,getattr(self.opts,'panelcolor',5))
+           except Exception as ex:
+               print('window switcher: '+repr(ex))
    def hidePreview(self):
        if hasattr(self,'previewTimer'): self.previewTimer.stop()
        try:
