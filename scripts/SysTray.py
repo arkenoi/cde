@@ -20,6 +20,7 @@ import ctypes
 import os
 import select
 import threading
+import time
 from PyQt5 import QtCore, QtGui, QtWidgets
 from Xlib import X, Xatom, display as xdisplay, error as xerror
 from Xlib.protocol import event as xevent
@@ -33,6 +34,11 @@ REQUEST_DOCK, BEGIN_MESSAGE, CANCEL_MESSAGE = 0, 1, 2
 XEMBED_EMBEDDED_NOTIFY = 0
 XEMBED_MAPPED = 1
 ALL_DESKTOPS = 0xFFFFFFFF
+MAX_ICON_PIXELS = 64 * 64       # never process a bigger picture (a qube sets its window's size)
+MAX_QUBE_ICONS = 32             # qube icons docked at once, all qubes together (dom0 ones always dock)
+MAX_ICONS_PER_QUBE = 8          # ... and per qube (_QUBES_VMNAME, set by Qubes' GUI daemon)
+QUBE_CAPTURE_INTERVAL = 0.2     # seconds between two captures of one qube icon (animations)
+TRAY_MAX_SCREEN_FRACTION = 0.25 # the panel's tray matrix never gets wider than this
 
 
 class _ClickWatch(threading.Thread):
@@ -196,8 +202,10 @@ def fix_contrast(out, n, bg):
 
 def from_argb(data, w, h, panel=None):
     """An icon drawn with real alpha (32-bit visual: premultiplied BGRA) as a QImage
-    (ARGB32), with the grey-icon contrast fix."""
+    (ARGB32), with the grey-icon contrast fix. None if it is too big to be an icon."""
     n = w * h
+    if w <= 0 or h <= 0 or n > MAX_ICON_PIXELS:
+        return None
     out = bytearray(data[:n * 4])
     for i in range(n):
         a = out[i * 4 + 3]
@@ -220,8 +228,10 @@ def unwhite(data, w, h, thr=190, panel=None, all_white=False):
         white becomes transparent, the light anti-aliasing fringe becomes the icon's
         own colour at partial opacity, so no white dots or halo remain;
       - white enclosed inside a qube icon (Bluetooth's "B", a padlock's body) is kept.
-    `data` is BGRX; returns a QImage (ARGB32)."""
+    `data` is BGRX; returns a QImage (ARGB32), or None if it is too big to be an icon."""
     n = w * h
+    if w <= 0 or h <= 0 or n > MAX_ICON_PIXELS:
+        return None
     px = [(data[i * 4 + 2], data[i * 4 + 1], data[i * 4]) for i in range(n)]
     if all_white:
         reg = bytearray(b'\x01' * n)
@@ -262,6 +272,59 @@ class _Cell(QtWidgets.QWidget):
         self.tray = tray
         self.ic = None
 
+    # hover on a qube's icon: a dom0 tooltip naming the qube (from _QUBES_VMNAME, set by
+    # Qubes' GUI daemon). The app's own tooltip, if any, is the qube's window. Driven by
+    # X Enter/LeaveNotify on the icon window (SysTray.handle): Qt does not reliably see
+    # the pointer going straight onto the embedded foreign window.
+    def tipEnter(self):
+        if self.ic is not None and self.ic.qube:
+            if not hasattr(self, 'tipTimer'):
+                self.tipTimer = QtCore.QTimer(self)
+                self.tipTimer.setSingleShot(True)
+                self.tipTimer.timeout.connect(self.showTip)
+            self.tipTimer.start(500)
+
+    def pointerInside(self):
+        return self.isVisible() and self.rect().contains(self.mapFromGlobal(QtGui.QCursor.pos()))
+
+    def tipLeave(self):
+        if self.pointerInside():
+            # the pointer only went onto the tooltip itself (it can cover the cell where
+            # there is no room above it): check again until it really leaves the cell
+            QtCore.QTimer.singleShot(200, self.tipCheck)
+            return
+        self.tipHide()
+
+    def tipCheck(self):
+        if not self.pointerInside():
+            self.tipHide()
+        elif QtWidgets.QToolTip.isVisible():
+            QtCore.QTimer.singleShot(200, self.tipCheck)
+
+    def tipHide(self):
+        if hasattr(self, 'tipTimer'):
+            self.tipTimer.stop()
+        QtWidgets.QToolTip.hideText()
+
+    def leaveEvent(self, e):
+        self.tipLeave()
+        super().leaveEvent(e)
+
+    def hideEvent(self, e):         # hidden for overflow, unmapped, panel folded
+        self.tipHide()
+        super().hideEvent(e)
+
+    def showTip(self):
+        ic = self.ic
+        if ic is None or not ic.qube or not self.pointerInside():
+            return
+        import WinTasks
+        text = '[%s]' % ic.vm + (' ' + ic.app if ic.app else '')
+        # above the cell (Qt puts a tooltip 16 px below the given point), clear of the
+        # qube's own tooltip below the pointer
+        QtWidgets.QToolTip.showText(self.mapToGlobal(QtCore.QPoint(0, -44)),
+                                    WinTasks.plain_tooltip(text), self)
+
     def paintEvent(self, e):
         p = QtGui.QPainter(self)
         p.fillRect(self.rect(), self.tray.color())
@@ -279,7 +342,11 @@ class TrayIcon:
         self.forced = 0
         self.img = None         # de-whited picture (when keying)
         self.qube = False       # icon from a qube (Qubes' white holder) or a dom0 program
+        self.vm = None          # its qube's name (_QUBES_VMNAME)
+        self.app = ''           # its WM_CLASS without the "<qube>:" prefix (cleaned)
         self.damage = None
+        self.overflow = False   # no room for it in the matrix: hidden, not captured
+        self.last_capture = 0.0
 
 
 class SysTray(QtCore.QObject):
@@ -313,6 +380,11 @@ class SysTray(QtCore.QObject):
         self.captureTimer = QtCore.QTimer(self)
         self.captureTimer.setSingleShot(True)
         self.captureTimer.timeout.connect(self.capture_pending)
+        # one relayout for a burst of changes (many icons docking at once)
+        self.changeTimer = QtCore.QTimer(self)
+        self.changeTimer.setSingleShot(True)
+        self.changeTimer.timeout.connect(self.changed.emit)
+        self.refused = set()    # qubes told (in the log) that they have too many icons
         A = self.d.intern_atom
         self.sel = A('_NET_SYSTEM_TRAY_S%d' % self.d.get_default_screen())
         self.opcode, self.manager = A('_NET_SYSTEM_TRAY_OPCODE'), A('MANAGER')
@@ -348,6 +420,7 @@ class SysTray(QtCore.QObject):
         # tell clients (Qubes GUI daemon, GTK) that a tray is here: they (re)dock
         # a left click on an icon whose app has a window open takes you to that window
         self.pend = None
+        self.click_serial = 0
         self.clicks = None
         self.clicked.connect(self.on_click)
         try:
@@ -378,10 +451,8 @@ class SysTray(QtCore.QObject):
         if self.damage_ev is not None and ev.type == self.damage_ev:
             for ic in self.icons.values():
                 if ic.damage is not None and ic.wid == ev.drawable.id:
-                    try:
-                        self.d.damage_subtract(ic.damage)
-                    except xerror.XError:
-                        pass
+                    # the damage is subtracted when the icon is captured: until then the
+                    # server reports no more (an icon repainting nonstop can't flood us)
                     self.schedule(ic)
                     break
             return
@@ -392,7 +463,7 @@ class SysTray(QtCore.QObject):
         elif ev.type == X.SelectionClear and ev.atom == self.sel:
             print('systray: another program took the tray over')
             self.icons.clear()
-            self.changed.emit()
+            self.changed_later()
         elif ev.type == X.MapNotify and ev.override and self.pend is not None and ev.event.id == self.root.id:
             # a popup appeared after the click: the icon showed a menu, so don't jump away
             try:
@@ -402,6 +473,12 @@ class SysTray(QtCore.QObject):
             key = self.pend['key']
             if vm == (key[1] if key[0] == 'qube' else None):
                 self.pend['menu'] = True
+        elif ev.type in (X.EnterNotify, X.LeaveNotify) and ev.window.id in self.icons:
+            cell = self.icons[ev.window.id].cell
+            if ev.type == X.EnterNotify and ev.mode == X.NotifyNormal:
+                cell.tipEnter()
+            elif ev.type == X.LeaveNotify:
+                cell.tipLeave()
         elif ev.type == X.DestroyNotify and ev.window.id in self.icons:
             self.remove(ev.window.id, destroyed=True)
         elif ev.type == X.ReparentNotify and ev.window.id in self.icons:
@@ -442,7 +519,21 @@ class SysTray(QtCore.QObject):
             return
         w = self.d.create_resource_object('window', wid)
         try:
-            w.change_attributes(event_mask=X.StructureNotifyMask | X.PropertyChangeMask)
+            vm = self.str_prop(w, '_QUBES_VMNAME')     # set by Qubes' GUI daemon, not by the qube
+        except xerror.XError:
+            return
+        if vm is not None:
+            qube_icons = [ic for ic in self.icons.values() if ic.qube]
+            if (len(qube_icons) >= MAX_QUBE_ICONS or
+                    sum(1 for ic in qube_icons if ic.vm == vm) >= MAX_ICONS_PER_QUBE):
+                # too many: leave it where it is (unmapped on the root window, not embedded)
+                if vm not in self.refused:
+                    self.refused.add(vm)
+                    print('systray: too many tray icons, not docking more from %r' % vm, flush=True)
+                return
+        try:
+            w.change_attributes(event_mask=X.StructureNotifyMask | X.PropertyChangeMask |
+                                X.EnterWindowMask | X.LeaveWindowMask)
             g = w.get_geometry()
             parent = w.query_tree().parent
         except xerror.XError:
@@ -492,9 +583,11 @@ class SysTray(QtCore.QObject):
             self.icons.pop(wid, None)
             cell.deleteLater()
             return
-        ic.qube = self.is_qube_icon(w)
+        ic.qube, ic.vm = vm is not None, vm
+        if ic.qube:
+            ic.app = self.app_name(w, vm)
         if self.keying:
-            self.start_keying(ic)       # every icon: qube ones lose Qubes' white, all get contrast
+            self.start_keying(ic)       # every icon: qube ones lose Qubes' white, dom0 ones get contrast
         self.apply_mapped(ic)           # after redirecting: an ARGB icon never shows unblended
         if ic.damage is not None:
             # a client that painted before the redirect may not paint again, and the
@@ -528,19 +621,35 @@ class SysTray(QtCore.QObject):
         self.pending.add(ic.wid)
         if not self.captureTimer.isActive():
             self.captureTimer.start(30)         # coalesce bursts (animated icons)
+        elif not ic.qube and self.captureTimer.remainingTime() > 30:
+            self.captureTimer.start(30)         # not held up by a rate-limited qube icon
 
     def capture_pending(self):
+        now = time.monotonic()
+        later = set()
         for wid in list(self.pending):
             ic = self.icons.get(wid)
-            if ic is None or ic.damage is None:
+            if ic is None or ic.damage is None or ic.overflow:
+                continue        # (an overflow icon is captured when it gets room again)
+            if ic.qube and now - ic.last_capture < QUBE_CAPTURE_INTERVAL:
+                later.add(wid)  # a qube icon animating fast: its latest picture a bit later
                 continue
+            ic.last_capture = now
             try:
+                self.d.damage_subtract(ic.damage)       # report its next paint
                 g = ic.xwin.get_geometry()
-                raw = ic.xwin.get_image(0, 0, g.width, g.height, X.ZPixmap, 0xffffffff)
+                # never read more than the cell shows: a qube icon can still have the size
+                # the qube gave its window (the resize to the icon size is the window
+                # manager's to apply, later)
+                w, h = min(g.width, self.cell), min(g.height, self.cell)
+                raw = ic.xwin.get_image(0, 0, w, h, X.ZPixmap, 0xffffffff)
                 if raw.depth == 32 and not ic.qube:      # dom0 icon with real alpha (ARGB visual)
-                    ic.img = from_argb(raw.data, g.width, g.height, panel=self.color())
+                    ic.img = from_argb(raw.data, w, h, panel=self.color())
                 else:
-                    ic.img = unwhite(raw.data, g.width, g.height, panel=self.color(), all_white=True)   # no white fill either
+                    # no white fill either; qube icons keep the colours Qubes painted
+                    # (no contrast fix: it would make them look like dom0's own widgets)
+                    ic.img = unwhite(raw.data, w, h, panel=None if ic.qube else self.color(),
+                                     all_white=True)
             except Exception as e:
                 # e.g. BadMatch while the icon or its cell is not viewable yet: try again
                 ic.retries = getattr(ic, 'retries', 0) + 1
@@ -551,7 +660,10 @@ class SysTray(QtCore.QObject):
                 continue
             ic.retries = 0
             ic.cell.update()
-        self.pending.clear()
+        self.pending = later
+        if later:
+            due = min(QUBE_CAPTURE_INTERVAL - (now - self.icons[wid].last_capture) for wid in later)
+            self.captureTimer.start(max(30, int(due * 1000) + 1))
 
     def refresh(self, ic):
         if self.icons.get(ic.wid) is not ic or ic.damage is None:
@@ -588,10 +700,10 @@ class SysTray(QtCore.QObject):
             self.d.flush()
         except xerror.XError:
             want = False
-        if want != ic.mapped or not ic.cell.isVisible():
+        if want != ic.mapped or ic.cell.isVisible() != (want and not ic.overflow):
             ic.mapped = want
-            ic.cell.setVisible(want)
-            self.changed.emit()
+            ic.cell.setVisible(want and not ic.overflow)
+            self.changed_later()
 
     def evacuate(self, ic, cell):
         """Never destroy a cell with an icon still inside (that would destroy the other
@@ -614,8 +726,10 @@ class SysTray(QtCore.QObject):
             if not destroyed:
                 self.stop_keying(ic)
                 self.evacuate(ic, ic.cell)
+            ic.cell.tipHide()           # its tooltip must not stay over another icon
+            ic.cell.ic = None
             ic.cell.deleteLater()
-            self.changed.emit()
+            self.changed_later()
 
     def release(self):
         """Clean exit: hand the icons back to the root window."""
@@ -645,6 +759,22 @@ class SysTray(QtCore.QObject):
     # GUI daemon sets to "<qube>:<class>" on every window, tray icons included (xside.c,
     # handle_wmclass); for a dom0 icon, dom0 windows of the same process and class. An icon
     # that only has the daemon's default class (the qube name, no "<qube>:") matches nothing.
+    def app_name(self, w, vm):
+        """For the hover tooltip: the icon's WM_CLASS class (Qubes' GUI daemon writes
+        "<qube>:<class>", the class part chosen by the qube), cleaned and short."""
+        try:
+            cls = w.get_wm_class()
+        except xerror.XError:
+            return ''
+        if not cls:
+            return ''
+        s = cls[1] or cls[0] or ''
+        if s.startswith(vm + ':'):
+            s = s[len(vm) + 1:]
+        # an identifier, not a sentence: no brackets, spaces or colons, so the qube
+        # cannot write a second "[qube]" or an instruction after the trusted name
+        return ''.join(ch for ch in s if ch.isascii() and (ch.isalnum() or ch in '._-'))[:24]
+
     def str_prop(self, w, name):
         p = w.get_full_property(self.d.intern_atom(name), X.AnyPropertyType)
         if p is None:
@@ -722,7 +852,11 @@ class SysTray(QtCore.QObject):
                 return                  # already in front here: the click is the app's (e.g. hide)
         except xerror.XError:
             return
-        self.pend = {'key': key, 't': t, 'menu': False}
+        self.click_serial += 1
+        # what the click found (read before the icon got it): if the user switches desktop
+        # or activates some other window before we act, they have moved on: do nothing
+        self.pend = {'key': key, 't': t, 'menu': False, 'active': active, 'desk': desk,
+                     'icon': {ic.wid, cell_id}, 'serial': self.click_serial}
         try:
             self.root.change_attributes(event_mask=X.SubstructureNotifyMask)   # to see a menu pop up
             self.d.flush()
@@ -731,6 +865,16 @@ class SysTray(QtCore.QObject):
         p = self.pend
         # let the app react to the click first (show its window, open a menu, hide it)
         QtCore.QTimer.singleShot(350, lambda: self.bring(p, 1))
+
+    def own_windows(self):
+        """The panel's own top-level windows (a click on the tray may activate the panel)."""
+        # only those that already have a native window (winId() would create one)
+        return {int(w.winId()) for w in QtWidgets.QApplication.topLevelWidgets()
+                if w.windowHandle() is not None}
+
+    def noise(self, p):
+        """Active windows the click itself can lead to (nothing, the panel, the icon)."""
+        return {None, 0} | self.own_windows() | p['icon']
 
     def bring(self, p, attempt):
         if self.pend is not p:
@@ -741,14 +885,17 @@ class SysTray(QtCore.QObject):
                 print('systray: %s icon opened a menu, staying here' % ':'.join(map(str, key[1:])), flush=True)
                 return self.click_done(p)
             wins = self.app_windows(key)
+            cur = self.card_prop(self.root, '_NET_CURRENT_DESKTOP')
+            active = self.card_prop(self.root, '_NET_ACTIVE_WINDOW')
+            if ((p['desk'] is not None and cur != p['desk']) or
+                    active not in self.noise(p) | {p['active']} | set(wins)):
+                return self.click_done(p)       # the user went elsewhere meanwhile
             if not wins:
                 if attempt == 1:        # it may still be mapping a window it had hidden
                     QtCore.QTimer.singleShot(900, lambda: self.bring(p, 2))
                     return
                 return self.click_done(p)
             target = wins[0]
-            cur = self.card_prop(self.root, '_NET_CURRENT_DESKTOP')
-            active = self.card_prop(self.root, '_NET_ACTIVE_WINDOW')
             if target == active and self.shown_here(target, cur):
                 return self.click_done(p)
             tw = self.d.create_resource_object('window', target)
@@ -766,12 +913,27 @@ class SysTray(QtCore.QObject):
                 window=tw, client_type=self.d.intern_atom('_NET_ACTIVE_WINDOW'),
                 data=(32, [2, p['t'], 0, 0, 0])), event_mask=mask)
             self.d.flush()
-            QtCore.QTimer.singleShot(500, lambda: self.check_shown(key, target, cur, d if switched else None, p['t']))
+            c = dict(p, target=target, prev=cur, desk=d if switched else None, base=None)
+            QtCore.QTimer.singleShot(150, lambda: self.settle(c, 0))
         except xerror.XError as e:
             print('systray: could not bring the window: ' + repr(e), flush=True)
         self.click_done(p)
 
-    def check_shown(self, key, target, prev, desk, t):
+    def settle(self, c, tries):
+        """Note where our requests left things (desktop switched, the window manager's own
+        focus choice on that desktop): anything that changes after this is the user's."""
+        try:
+            cur = self.card_prop(self.root, '_NET_CURRENT_DESKTOP')
+            if c['desk'] is not None and cur != c['desk'] and tries < 5:
+                QtCore.QTimer.singleShot(100, lambda: self.settle(c, tries + 1))   # not there yet
+                return
+            c['base'] = (cur, self.card_prop(self.root, '_NET_ACTIVE_WINDOW'))
+        except Exception as e:
+            print('systray: settle: ' + repr(e), flush=True)
+            return
+        QtCore.QTimer.singleShot(350, lambda: self.check_shown(c))
+
+    def check_shown(self, c):
         """A qube app that hides its window while it is on another desktop leaves a ghost:
         Qubes' GUI daemon unmaps with a plain XUnmapWindow (xside.c, MSG_UNMAP), which the
         window manager never sees for a window it has already unmapped for the desktop
@@ -780,18 +942,26 @@ class SysTray(QtCore.QObject):
         window did not appear, go back to the desktop the click was made on.
         Focus is settled asynchronously (the click itself focuses the panel, Qubes' GUI
         daemon focuses the icon, the desktop switch picks a window): if the window is
-        there but something else ended up focused, ask once more."""
+        there but something else ended up focused, ask once more.
+        Neither if the user has moved on meanwhile: clicked again, switched desktop or
+        activated another window (compared with where our own requests left things)."""
+        key, target, prev, desk, t = c['key'], c['target'], c['prev'], c['desk'], c['t']
         try:
+            if c['serial'] != self.click_serial or c['base'] is None:
+                return                  # a newer click
             cur = self.card_prop(self.root, '_NET_CURRENT_DESKTOP')
-            if desk is not None and cur != desk:
+            active = self.card_prop(self.root, '_NET_ACTIVE_WINDOW')
+            if cur != (desk if desk is not None else prev) or cur != c['base'][0]:
                 return                  # the user has moved on already
+            if active not in self.noise(c) | {target, c['base'][1]}:
+                return                  # ... to another window
             w = self.d.create_resource_object('window', target)
             try:
                 shown = w.get_attributes().map_state == X.IsViewable
             except xerror.XError:
                 shown = False
             if shown:
-                if self.card_prop(self.root, '_NET_ACTIVE_WINDOW') != target:
+                if active != target:
                     self.root.send_event(xevent.ClientMessage(
                         window=w, client_type=self.d.intern_atom('_NET_ACTIVE_WINDOW'),
                         data=(32, [2, t, 0, 0, 0])),
@@ -820,8 +990,15 @@ class SysTray(QtCore.QObject):
                 pass
 
     # ------------------------------------------------------------ layout
-    def visible(self):
+    def changed_later(self):
+        if not self.changeTimer.isActive():
+            self.changeTimer.start(0)
+
+    def mapped(self):
         return [ic for ic in self.icons.values() if ic.mapped]
+
+    def visible(self):
+        return [ic for ic in self.icons.values() if ic.mapped and not ic.overflow]
 
     def offset(self, ic):
         return max(0, (self.cell - ic.w) // 2), max(0, (self.cell - ic.h) // 2)
@@ -834,15 +1011,28 @@ class SysTray(QtCore.QObject):
         except xerror.XError:
             pass
 
-    def layout(self, x0, y0, rows):
-        """Put the visible icons column by column; returns the number of columns."""
-        vis = sorted(self.visible(), key=lambda ic: ic.wid)
+    def layout(self, x0, y0, rows, maxcols=None):
+        """Put the visible icons column by column; returns the number of columns.
+        At most `maxcols` columns: icons that don't fit are hidden, qube icons first."""
+        vis = sorted(self.mapped(), key=lambda ic: ic.wid)
         rows = max(1, rows)
-        for i, ic in enumerate(vis):
+        room = len(vis) if maxcols is None else rows * max(1, maxcols)
+        keep = {ic.wid for ic in sorted(vis, key=lambda ic: (ic.qube, ic.wid))[:room]}
+        shown = []
+        for ic in vis:
+            over = ic.wid not in keep
+            if over != ic.overflow:
+                ic.overflow = over
+                ic.cell.setVisible(not over)
+                if not over and ic.damage is not None:
+                    self.schedule(ic)
+            if not over:
+                shown.append(ic)
+        for i, ic in enumerate(shown):
             c, r = divmod(i, rows)
             ic.cell.move(x0 + c * self.cell, y0 + r * self.cell)
             ic.cell.raise_()
-        return (len(vis) + rows - 1) // rows
+        return (len(shown) + rows - 1) // rows
 
     def move_to(self, container):
         """Move every icon into new cells inside `container` (re-embedding on Qt's
@@ -870,7 +1060,7 @@ class SysTray(QtCore.QObject):
                     self.clicks.grab(nid)
             except xerror.XError:
                 pass
-            new.setVisible(ic.mapped)
+            new.setVisible(ic.mapped and not ic.overflow)
             self.evacuate(ic, old)      # only acts if the move above failed
             old.deleteLater()
         self.changed.emit()
@@ -915,6 +1105,9 @@ class TrayArea(PicButton):
         self.tray = None
         self._last = None
         self.setToolTip('')
+        self._resizeTimer = QtCore.QTimer(self)        # one panel relayout per burst
+        self._resizeTimer.setSingleShot(True)
+        self._resizeTimer.timeout.connect(lambda: self.panel.trayResized())
 
     def start(self):
         if self.tray is None:
@@ -938,16 +1131,22 @@ class TrayArea(PicButton):
         cell = self.tray.cell if self.tray else 26
         return max(1, (self.height() - 2 * self.MARGIN) // cell)
 
+    def maxcols(self):
+        scr = QtWidgets.QApplication.primaryScreen()
+        sw = scr.geometry().width() if scr is not None else 1920
+        return max(1, int(sw * TRAY_MAX_SCREEN_FRACTION) // (self.tray.cell if self.tray else 26))
+
     def relayout(self):
         if self.tray is None or self.tray.container is not self:
             return
         cell, rows = self.tray.cell, self.rows()
         y0 = (self.height() - rows * cell) // 2
-        cols = self.tray.layout(self.MARGIN, y0, rows)
+        cols = self.tray.layout(self.MARGIN, y0, rows, self.maxcols())
         want = (max(1, cols) * cell + 2 * self.MARGIN) / float(self.G.scalefactor)
         if abs(want - self.w0) > 0.5:
             self.w0 = want
-            QtCore.QTimer.singleShot(0, self.panel.trayResized)
+            if not self._resizeTimer.isActive():
+                self._resizeTimer.start(0)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

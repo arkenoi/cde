@@ -68,7 +68,9 @@ class PanelStrip(QtWidgets.QWidget):
         scr = QtWidgets.QApplication.primaryScreen().geometry()
         W = self.panel.width()
         cell = tray.cell if tray else 26
-        n = len(tray.visible()) if tray else 0
+        # the bump never takes more than half the strip: icons beyond that stay hidden
+        maxn = max(1, (W // 2) // cell)
+        n = min(len(tray.mapped()), maxn) if tray else 0
         fw, fh = self.flagSize()
         self.wellw = n * cell + 4 if n else 0
         inner = self.wellw + (self.PAD if n and fw else 0) + fw
@@ -80,7 +82,7 @@ class PanelStrip(QtWidgets.QWidget):
         self.bump = QtCore.QRect((W - bw) // 2, 0, bw, H) if inner else QtCore.QRect()
         self.shift = 0
         if tray is not None and tray.container is self:
-            tray.layout(self.bump.x() + self.PAD + 2, self.PAD + 1, 1)
+            tray.layout(self.bump.x() + self.PAD + 2, self.PAD + 1, 1, maxn)
         if self.flag is not None:
             # right of the tray well, centred on the icon row
             fx = self.bump.x() + self.PAD + self.wellw + (self.PAD if n else 0)
