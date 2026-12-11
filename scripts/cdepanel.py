@@ -233,6 +233,10 @@ class CdePanel(QtWidgets.QWidget):
         """Clean up resources before shutdown"""
         logger.info("Cleaning up resources before shutdown...")
         try:
+            self._releaseTray()     # first, on its own: hand the tray icons back unmapped
+        except Exception as e:
+            logger.error(f"Error releasing the tray: {e}", exc_info=True)
+        try:
             # Add any cleanup code here
             # For example, saving state, closing files, etc.
             self.saveAll()
@@ -256,6 +260,7 @@ class CdePanel(QtWidgets.QWidget):
         defaultopts.ncolors=8
         defaultopts.nworkspaces=6
         defaultopts.panelsticky=False   # the push-pin under the lock: a peeked panel stays open
+        defaultopts.systray=False       # be the system tray: icons left of the workspace buttons
         defaultopts.panelcolor=5
         defaultopts.workspacecolors=[0, 8, 5, 6, 7, 2, 2, 2, 2, 2, 2]
         defaultopts.workspacelabels=['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven']
@@ -551,6 +556,9 @@ class CdePanel(QtWidgets.QWidget):
         self.update()
         if getattr(self,'strip',None) is not None and self.strip.isVisible():
             self.strip.update()     # folded: the strip takes the new colours at once, too
+        tray=self._tray()
+        if tray is not None:
+            tray.recolor()          # the tray icons' cells take the new panel colour
         for i in Drawer.instancelist:
             i.repaint()
                 #i.x=x# are read only from now on, xy are only for cutting out of resource
@@ -596,6 +604,7 @@ class CdePanel(QtWidgets.QWidget):
                 if len(x)==0:
                     continue
                 if x[0]==b'workspacebuttons' or x[0]=='workspacebuttons':
+                    if getattr(self.opts,'systray',False): self.insertSysTray(self.opts)
                     self.insertLeftPagerSpacer(self.opts)
                     self.insertLockButton(self.opts)
                     self.insertWorkspaceButtons(self.opts)
@@ -1127,7 +1136,7 @@ class CdePanel(QtWidgets.QWidget):
             self.strip=PanelStrip(self)
         # a snapshot of the panel, frame intact, shrinks down into the strip
         ov=self._overlay()
-        ov.setup(self.grab(),self._topBorder(),self.x(),self.y()+self.height())
+        ov.setup(self._grabPanel(),self._topBorder(),self.x(),self.y()+self.height())
         ov.setH(self.height()); ov.show()
         self.hide()
         self._foldAnim(ov.setH,self.height(),PanelStrip.STRIP,self._finishFold,180)
@@ -1141,6 +1150,15 @@ class CdePanel(QtWidgets.QWidget):
     def _topBorder(self):
         try: return max(1,int(Globals.IMG['bordertopsquareunfocussed'].img.height()*Globals.scalefactor))
         except Exception: return 4
+
+    def _grabPanel(self):
+        # with the tray, from the screen: its icons are other programs' windows, which
+        # grab() does not draw
+        if self._tray() is not None:
+            pm=QtWidgets.QApplication.primaryScreen().grabWindow(int(self.winId()))
+            if not pm.isNull() and pm.width()==self.width() and pm.height()==self.height():
+                return pm
+        return self.grab()
 
     def _foldAnim(self,stepfn,start,end,done,ms):
         self._folding=True
@@ -1156,18 +1174,37 @@ class CdePanel(QtWidgets.QWidget):
         anim.start()
 
     def _finishFold(self):
+        tray=self._tray()
+        if tray is not None:
+            tray.move_to(self.strip)    # the icons into the strip's bump
         self.strip.relayout()
+        h=self.strip.bumpHeight()
+        if h: self.strip.setRise(0)
         self.strip.show()
         self._overlay().hide()
         QtCore.QTimer.singleShot(500,partial(WorkspaceFuncs.setWindowSticky,Globals.EXECUTABLE))
+        if h:   # then the bump rises out of the strip
+            self._foldAnim(self.strip.setRise,0,h,self.strip.relayout,120)
 
     def restoreFromStrip(self,peek=False):
         # peek (the pointer rested on the strip): fold back on its own once the
         # pointer has left the panel
         if getattr(self,'_folding',False): return
         if getattr(self,'strip',None) is None or not self.strip.isVisible(): return
-        from PanelStrip import PanelStrip
         self._peek=peek
+        # the tray's bump sinks into the strip first, then the panel unfolds
+        h=self.strip.bumpHeight()
+        if h:
+            self._foldAnim(self.strip.setRise,h,0,self._unfoldPanel,120)
+        else:
+            self._unfoldPanel()
+
+    def _unfoldPanel(self):
+        from PanelStrip import PanelStrip
+        tray=self._tray()
+        if tray is not None:
+            tray.move_to(self.trayArea)     # the icons back into the panel
+            self.trayArea.relayout()
         self.hbox.calcSetLayout()
         self.adjustWidthToMainWidget()
         self.positionBottomCenter()
@@ -1186,6 +1223,8 @@ class CdePanel(QtWidgets.QWidget):
         if self.windowHandle() is not None:     # the attribute reaches Qt's window only at creation
             self.windowHandle().setProperty('_q_showWithoutActivating',peek)
         self.restorePanel(activate=not peek)
+        if self._tray() is not None:
+            self.trayArea.relayout()
         if peek:
             self._peekOut=0
             if getattr(self,'_peekTimer',None) is None:
@@ -1339,6 +1378,12 @@ class CdePanel(QtWidgets.QWidget):
         C=self.hbox.children()
         #new combobutton was pasted at end (N-1)
         cn=C[len(C)-1]
+        # with the tray, the panel's columns are native X windows. A new one must get the
+        # same format as its neighbours: a translucent one created now gets a 32-bit
+        # window among 24-bit ones, which shows stale pixels, not its contents
+        wh=vbox.windowHandle()
+        if wh is not None:
+            cn.setAttribute(QtCore.Qt.WA_TranslucentBackground,wh.format().hasAlpha())
         cn.show()
         #index after of the vbox that was right clicked on
         ix=C.index(vbox)+1
@@ -1482,6 +1527,30 @@ class CdePanel(QtWidgets.QWidget):
        b.clicked.connect(self.showWindowList)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
        self.vbox.initAfterFilling()
+    # the system tray (opts.systray): an icon matrix left of the workspace buttons (SysTray.py)
+    def insertSysTray(self,opts):
+       from SysTray import TrayArea
+       self.vbox = VBox(self.hbox)
+       b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
+       self.trayArea = TrayArea(opts,self,self.vbox)
+       b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
+       self.vbox.initAfterFilling()
+       QtCore.QTimer.singleShot(500,self.trayArea.start)
+    # the matrix got a column more or less: the panel gets wider or narrower
+    def trayResized(self):
+       self.trayArea.parent().reScaleAndPosition()
+       self.hbox.initAfterFilling()
+       self.adjustWidthToMainWidget()
+       self.positionBottomCenter()
+       self.positionDrawers()
+       self.trayArea.relayout()
+    def _tray(self):
+       ta=getattr(self,'trayArea',None)
+       return ta.tray if ta is not None else None
+    def _releaseTray(self):
+       tray=self._tray()
+       if tray is not None:
+           tray.release()
     def insertLeftPagerSpacer(self,opts):
        self.vbox = VBox(self.hbox)
        self.vbox.isLeftPagerSpacer=True
