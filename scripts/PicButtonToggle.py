@@ -57,6 +57,66 @@ class PicButtonWorkspace(PicButton):
           self.setChecked(True)
    def setWorkspaceNr(self,workspacenr):
        self.workspacenr=workspacenr
+   #hover: a small schematic of the windows on this workspace (WorkspacePreview.py),
+   #unless opts.workspacepreview is off
+   def enterEvent(self,e):
+       if getattr(self.opts,'workspacepreview',True):
+           if not hasattr(self,'previewTimer'):
+               self.previewTimer=QtCore.QTimer(self); self.previewTimer.setSingleShot(True)
+               self.previewTimer.timeout.connect(self.showPreview)
+           try:
+               import WorkspacePreview
+               self.previewTimer.start(WorkspacePreview.HOVER_MS)
+           except Exception as ex:
+               print('workspace preview: '+repr(ex))
+       super(PicButtonWorkspace,self).enterEvent(e)
+   def leaveEvent(self,e):
+       self.hidePreview()
+       super(PicButtonWorkspace,self).leaveEvent(e)
+   def mousePressEvent(self,e):
+       self.hidePreview()
+       #clicking the button of the workspace we are on opens its window switcher
+       #(WindowList.py), unless opts.workspaceswitcher is off
+       try:
+           import WorkspaceFuncs
+           self._wasCurrent=(e.button()==QtCore.Qt.LeftButton and getattr(self.opts,'workspaceswitcher',True)
+                             and WorkspaceFuncs.getCurrentWorkspace()==self.workspacenr)
+       except Exception:
+           self._wasCurrent=False
+       super(PicButtonWorkspace,self).mousePressEvent(e)
+   def mouseReleaseEvent(self,e):
+       super(PicButtonWorkspace,self).mouseReleaseEvent(e)
+       wasCurrent,self._wasCurrent=getattr(self,'_wasCurrent',False),False
+       if wasCurrent and self.rect().contains(e.pos()):    #the click must end on the button
+           try:
+               import WindowList
+               if WindowList.WT.usable():
+                   name,colorset=self.workspaceLook()
+                   WindowList.show_for(self,self.workspacenr-1,name,colorset,getattr(self.opts,'panelcolor',5))
+           except Exception as ex:
+               print('window switcher: '+repr(ex))
+   def hidePreview(self):
+       if hasattr(self,'previewTimer'): self.previewTimer.stop()
+       try:
+           import WorkspacePreview
+           if WorkspacePreview._popup is not None: WorkspacePreview._popup.hide()
+       except Exception: pass
+   #(label, colour set) of this workspace, as initUpdateResourceImgs paints its button
+   def workspaceLook(self):
+       n=self.workspacenr
+       wl,wc=self.opts.workspacelabels,self.opts.workspacecolors
+       name=wl[n] if n<len(wl) else str(n)
+       colorset=wc[n] if n<len(wc) else self.opts.defaultworkspacecolor
+       return name,colorset
+   def showPreview(self):
+       try:
+           import WorkspacePreview
+           if not WorkspacePreview.WinTasks.usable(): return
+           name,colorset=self.workspaceLook()
+           QtWidgets.QToolTip.hideText()    #the preview replaces the pager's tooltip
+           WorkspacePreview.popup().show_for(self,self.workspacenr-1,name,colorset,getattr(self.opts,'panelcolor',5))
+       except Exception as ex:
+           print('workspace preview: '+repr(ex))
    def paintEvent(self, event):
        if self.isChecked(): pixbgcur=Globals.IMG[self.filebgpressedtag].img
        else: pixbgcur=Globals.IMG[self.filebgtag].img
