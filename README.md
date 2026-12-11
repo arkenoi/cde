@@ -1,3 +1,56 @@
+> [!NOTE]
+> **This is the continuation of [netrunner01/cde](https://github.com/netrunner01/cde)**
+> after its end-of-life notice (below), maintained at
+> [arkenoi/cde](https://github.com/arkenoi/cde). The Qubes OS edition lives on the
+> branch `qubes`.
+>
+> **What `main` adds over upstream v1.5.3**
+>
+> Fixes:
+> - Saving the layout no longer gives a button the app or drawer of the button before it.
+> - Dragging a launcher or drawer entry onto another launcher or drawer works (proper `file://` URLs).
+> - An error inside the panel is logged instead of closing the whole panel.
+> - Windows that close while the panel looks at them no longer crash it.
+> - Restart starts the new panel with the same Python, so `cdepanel.py` need not be executable.
+> - Restart and Quit write a pending save first.
+> - "Pick drawer file" uses the file you chose, and Cancel does nothing.
+> - Theme updates on Xfce respect the `themeWindecs` and `themeGtk` options.
+> - The window decorations no longer need Pillow's `ImageQt`.
+> - A right-click that misses the buttons opens the panel menu instead of crashing the panel.
+> - Right-click menus are freed after use.
+> - New, Delete button, Move and Show empty are saved to the layout file.
+> - A drawer keeps the line of an app that is missing for now, so the app comes back.
+> - A broken or empty `.desktop` file no longer stops a drawer from opening.
+> - Remove Entry in a drawer is saved at once.
+>
+> Features:
+> - Pixel-art icons are scaled crisply on the panel and in drawers.
+> - Minimize folds the panel into a thin strip at the bottom edge; resting the
+>   mouse on the strip shows the panel again, and a push-pin keeps it open. The
+>   left handle opens a panel menu.
+> - Launcher and drawer-arrow menus start with the button's own items, and
+>   Restart and Quit are only in the panel menu. The busy light stops when the
+>   app has exited. A missing orage is a log line, not a startup dialog.
+> - The keyboard layout shows as a flag next to the pager: click or scroll to
+>   switch, right-click for all layouts.
+> - Drawers: no duplicate entries, Copy and Paste of entries, a menu on the
+>   drawer border, an Install Icon you can add or remove, sharp labels and
+>   descriptive tooltips; generated drawers leave out the panel's own launchers.
+> - Hovering a workspace button shows that workspace's windows; clicking the
+>   current workspace's button opens a window switcher; the Window List shows
+>   icons and the windows of all workspaces.
+> - An optional system tray in the panel, which stays usable while the panel is folded.
+>
+> New options (add a line such as `systray: true` to `~/.config/CdePanel/config`):
+>
+> | Option | Default | What it does |
+> |--------|---------|--------------|
+> | `systray` | `false` | Make the panel the system tray (icons left of the workspace buttons) |
+> | `kbdflag` | `true` | Show the keyboard layout flag right of the pager (hidden when X reports no layouts) |
+> | `workspacepreview` | `true` | Show a preview of a workspace's windows when hovering its button |
+> | `workspaceswitcher` | `true` | Open a window switcher when clicking the current workspace's button |
+> | `panelsticky` | `false` | Keep a peeked panel open (the push-pin under the lock sets it) |
+
 # CDE / Motif Theme for XFCE & GTK
 
 A faithful **Common Desktop Environment (CDE) / Motif** look‑and‑feel for modern
