@@ -128,6 +128,7 @@ from Opts import Opts
 from PicButton import PicButton, PicButtonBlink
 from PicButtonCommand import *
 from PicButtonToggle import PicButtonToggle, PicButtonWorkspace
+import PagerColumn
 import WorkspaceFuncs
 from functools import partial
 try:
@@ -275,6 +276,7 @@ class CdePanel(QtWidgets.QWidget):
         defaultopts.greyicons=True
         defaultopts.nitemsindrawers=8
         defaultopts.paneliconopacity=1
+        defaultopts.kbdflag=True   # keyboard layout flag right of the pager (hidden without XKB layouts)
 
         #add defaults to given opts in 'config' file  if missing in 'config' file, else leave unchanged
         opts.addMissing(defaultopts)
@@ -1521,10 +1523,21 @@ class CdePanel(QtWidgets.QWidget):
        self.vbox = VBox(self.hbox)
        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
        #b = PicButtonCommand('hddlight','hddlight','empty','',opts,self.vbox)
-       b = PicButtonBlink(Globals.blinkerList,'hddlight','hddlighthi',opts,self.vbox)
-       b = PicButtonCommand('exitbutton','exitbuttonpressed','',self.opts.exitbuttoncommand,opts,self.vbox)
+       # as before, unless a flag is shown level with the lock: then the column is re-laid
+       # to mirror the lock column left of the pager (PagerColumn.py)
+       busy = PagerColumn.BusyCell(Globals.blinkerList,'hddlight','hddlighthi',opts,self.vbox)
+       exitb = PagerColumn.ExitButton('exitbutton','exitbuttonpressed','',self.opts.exitbuttoncommand,opts,self.vbox)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
        self.vbox.initAfterFilling()
+       # the keyboard layout flag (KbdLayout.py) goes level with the lock
+       flag = None
+       if getattr(self.opts,'kbdflag',True):
+           try:
+               import KbdLayout
+               flag = self.kbdFlag = KbdLayout.KbdFlag(self,self.vbox)
+           except Exception as ex:
+               print('keyboard flag: '+repr(ex))
+       self.pagerColumn = PagerColumn.Column(self.vbox,busy,exitb,flag)
 
     def insertComboButton(self,opts,desktopentrypath,drawerfile):
         #b = PicButtonToggle('drawerbuttonempty','drawerbuttonempty','empty',opts,self.vbox)
