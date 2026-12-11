@@ -41,7 +41,9 @@
 >   icons and the windows of all workspaces.
 > - An optional system tray in the panel, which stays usable while the panel is folded.
 >
-> New options (add a line such as `systray: true` to `~/.config/CdePanel/config`):
+> New options. Set one, such as `systray: true`, in `~/.config/CdePanel/config` while
+> the panel is not running (after the first run the file already lists every option),
+> or the panel will write its own values back over the edit:
 >
 > | Option | Default | What it does |
 > |--------|---------|--------------|
