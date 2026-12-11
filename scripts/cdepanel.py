@@ -142,6 +142,7 @@ import copy
 import time
 from VBox import VBox
 from Drawer import Drawer
+import Drawer as DrawerMod
 try:
     import sip
 except ImportError:
@@ -164,7 +165,7 @@ from Theme import Theme
 import GenDefaultDrawersAndLayout
 from config_discovery import findConfigDir, findConfigFile1
 from imaging import colorMap, replaceColorsInPixmap
-from process_launch import restartPanel, exitProgram, findAppBrowser
+from process_launch import restartPanel, exitProgram
 
 
 # busy light (see CdePanel.updateBlinkerList)
@@ -1043,7 +1044,7 @@ class CdePanel(QtWidgets.QWidget):
         #(e.g. the bottom row of a VBox when the panel height isn't 85):
         #those get the panel menu, hence getattr below
         quitpanel=restartpanel=pickdrawerfile=deletebutton=insertbutton=0
-        reposition=helpme=clearbutton=movebutton=deletedrawer=newdrawer=minimize=0
+        reposition=helpme=clearbutton=movebutton=deletedrawer=newdrawer=minimize=installicon=0
         menu = QtWidgets.QMenu(self)
         #self.positionBottomCenter()
         if getattr(b,'isLauncher',False):
@@ -1060,6 +1061,11 @@ class CdePanel(QtWidgets.QWidget):
             deletedrawer= menu.addAction('Hide drawer')
             pickdrawerfile = menu.addAction('Pick drawer file')
             newdrawer = menu.addAction('New drawer')
+            #this drawer's Install Icon line (an open drawer changes at once)
+            if getattr(b,'drawerfile','') and os.path.isfile(b.drawerfile):
+                hasicon=DrawerMod.drawerHasInstallIcon(b.drawerfile)
+                installicon = menu.addAction('Remove Install Icon' if hasicon else 'Add Install Icon')
+                installicon.setEnabled(hasicon or os.path.isfile(DrawerMod.INSTALL_ICON))
             menu.addSeparator()
             configure = menu.addAction('Settings')
             helpme = menu.addAction('Help')
@@ -1097,6 +1103,8 @@ class CdePanel(QtWidgets.QWidget):
             self.moveComboButton(vbox)
         if action == deletedrawer:
             self.deleteDrawerButton(b)
+        if action == installicon:
+            DrawerMod.setDrawerInstallIcon(b.drawerfile, not DrawerMod.drawerHasInstallIcon(b.drawerfile))
         if action == newdrawer:
             self.newDrawerButton(b,self.newDrawerFile())
             #self.newDrawerButton(b)
@@ -1407,7 +1415,6 @@ class CdePanel(QtWidgets.QWidget):
         #self.saveLayout()
     #hiery debug this
     def newDrawerFile(self):
-        appmanager=findAppBrowser()
         drawerdir=Globals.drawerdir
         #was: ls -v {drawerdir}/Drawer*  then touch the next number. Now pure
         #Python: highest existing DrawerN + 1 (also fixes the crash when none exist).
@@ -1889,12 +1896,6 @@ class CdePanel(QtWidgets.QWidget):
             #print('pid '+str(pid))#__debug
             if pid in Globals.blinkerList: Globals.blinkerList.remove(pid)
 
-    #try and find an application for browsing all available apps on the system
-    #for freedesktop these are listed in /usr/share/applications. Just point a filemanager
-    #to that location. Apps can then be dragged and dropped into the panel
-    #new cdepanel-app-manager.desktop will be generated and put in configdir
-    #this will launch the found filebrowser with /usr/share/applications, directory
-    # findAppBrowser moved to process_launch.py (Phase 4); imported at top.
 
 
 

@@ -59,6 +59,11 @@ def env(app, tmp_path, monkeypatch):
     G = D.Globals
     monkeypatch.setattr(G, "IMG", _Sprites(), raising=False)
     monkeypatch.setattr(G, "scalefactor", 1.0, raising=False)
+    # entry labels are painted with the panel font (Drawer.TextLabel)
+    monkeypatch.setattr(G, "font", "DejaVu Serif", raising=False)
+    monkeypatch.setattr(G, "fontStyle", "Book", raising=False)
+    monkeypatch.setattr(G, "fontSize", 14, raising=False)
+    monkeypatch.setattr(G, "defaultxpm", "", raising=False)
     monkeypatch.setattr(G, "colorshash", {"bg_color_2": "#aeb2c3", "sel_color_2": "#000000",
                                           "fg_color_2": "#000000"}, raising=False)
     monkeypatch.setattr(G, "EXECUTABLE", None, raising=False)
@@ -71,6 +76,7 @@ def env(app, tmp_path, monkeypatch):
     local.mkdir(parents=True)
     icon = local / "cdemotif-install-icon.desktop"
     icon.write_text("[Desktop Entry]\nType=Application\nName=Install Icon\nExec=true\n")
+    monkeypatch.setattr(D, "INSTALL_ICON", str(icon))   # set from HOME at import
     apps = tmp_path / "apps"
     apps.mkdir()
     yield types.SimpleNamespace(tmp=tmp_path, apps=apps, icon=str(icon),
@@ -103,11 +109,14 @@ def open_drawer(env, path):
 def entries(d):
     """Entry paths, top to bottom, without the Install Icon."""
     es = sorted(d.findChildren(D.DrawerEntry1), key=lambda e: e.y())
-    return [e.desktopentrypath for e in es if not e.noSave]
+    return [e.desktopentrypath for e in es
+            if not e.noSave and not D.isInstallIcon(e.desktopentrypath)]
 
 
 def saved(path):
-    return [l for l in open(path, encoding="utf-8").read().splitlines() if l]
+    """Saved lines, without the drawer-file header and the Install Icon line."""
+    return [l for l in open(path, encoding="utf-8").read().splitlines()
+            if l and not l.startswith("#") and not D.isInstallIcon(l)]
 
 
 def test_line_of_a_missing_app_survives_open_and_save(env):
