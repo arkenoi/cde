@@ -1275,6 +1275,7 @@ class CdePanel(QtWidgets.QWidget):
         quitp=menu.addAction('Quit Panel')
         if pos is None:
             pos=QtGui.QCursor.pos()
+        anchor=pos
         if above:
             pos=QtCore.QPoint(pos.x(),pos.y()-menu.sizeHint().height())
         action=menu.exec_(pos)
@@ -1283,7 +1284,8 @@ class CdePanel(QtWidgets.QWidget):
             if minimized: self.restoreFromStrip()
             else: self.minimizePanel()
         elif action==windows:
-            self.showWindowList()
+            #folded, the panel is hidden: open the list above the strip, where this menu was
+            self.showWindowList(anchor if minimized else None)
         elif action==configure:
             self.openConfigDialog()
         elif action==helpme:
