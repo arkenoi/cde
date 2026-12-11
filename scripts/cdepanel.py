@@ -166,6 +166,27 @@ from imaging import colorMap, replaceColorsInPixmap
 from process_launch import restartPanel, exitProgram, findAppBrowser
 
 
+# busy light (see CdePanel.updateBlinkerList)
+def launchedProcessGone(pid):
+    """True when process pid has ended. A child of the panel that has ended is
+    reaped here, otherwise it would linger as a zombie and still look alive."""
+    if os.name!='posix': return False
+    try:
+        if os.waitpid(pid,os.WNOHANG)[0]==pid: return True
+    except ChildProcessError: pass   # not a child of the panel (eg started by gtk-launch)
+    try:
+        os.kill(pid,0)               # signal 0: only checks that the pid exists
+    except ProcessLookupError: return True
+    except PermissionError: return False   # exists, owned by someone else
+    return False
+
+def pruneBlinkerList(blinkerList,gone=launchedProcessGone):
+    """Drop the pids of launched processes that have ended. Placeholders such as
+    'dummypid' are left alone."""
+    for pid in list(blinkerList):
+        if isinstance(pid,int) and gone(pid):
+            blinkerList.remove(pid)
+
 
 #positioning of contained vboxes
 class HBox(QtWidgets.QWidget):
@@ -796,6 +817,7 @@ class CdePanel(QtWidgets.QWidget):
     background-color:   {bg_menu};
     border-style:       solid;
     padding:        2px;
+    padding-right:  18px;
     color:          {fg_menu};
     border-width:       1px;
         }}
@@ -809,6 +831,7 @@ class CdePanel(QtWidgets.QWidget):
     color:          {fg_menu};
     border-style:       solid;
     padding:        2px;
+    padding-right:  18px;
     border-width:       1px;
         }}
 
@@ -1014,34 +1037,30 @@ class CdePanel(QtWidgets.QWidget):
         if self.moveComboButtonInProgress:return
         #display different menus for different buttons, always display 'configure panel'
         b=self.childAt(event.pos())#these are picbuttons of various kinds
+        #but it can be None or another kind of widget, without the button flags
+        #(e.g. the bottom row of a VBox when the panel height isn't 85):
+        #those get the panel menu, hence getattr below
         quitpanel=restartpanel=pickdrawerfile=deletebutton=insertbutton=0
         reposition=helpme=clearbutton=movebutton=deletedrawer=newdrawer=minimize=0
         menu = QtWidgets.QMenu(self)
         #self.positionBottomCenter()
-        #off a button b can be None or another widget (the bottom row of a VBox
-        #when the panel height isn't 85): that gets the panel menu
         if getattr(b,'isLauncher',False):
             vbox=b.parent()
-            restartpanel = menu.addAction('Restart')
-            quitpanel = menu.addAction('Quit')
-            menu.addSeparator()
-            configure = menu.addAction('Settings')
-            helpme = menu.addAction('Help')
-            menu.addSeparator()
-            deletebutton = menu.addAction('Delete button')
+            #the button's own items first, the panel-wide ones after them
             insertbutton= menu.addAction('New')
-            clearbutton = menu.addAction('Show empty')
             movebutton = menu.addAction('Move')
-        elif getattr(b,'isDrawer',False):
-            restartpanel = menu.addAction('Restart')
-            quitpanel = menu.addAction('Quit')
+            clearbutton = menu.addAction('Show empty')
+            deletebutton = menu.addAction('Delete button')
             menu.addSeparator()
             configure = menu.addAction('Settings')
             helpme = menu.addAction('Help')
-            menu.addSeparator()
+        elif getattr(b,'isDrawer',False):
             deletedrawer= menu.addAction('Hide drawer')
             pickdrawerfile = menu.addAction('Pick drawer file')
             newdrawer = menu.addAction('New drawer')
+            menu.addSeparator()
+            configure = menu.addAction('Settings')
+            helpme = menu.addAction('Help')
         else:
             restartpanel = menu.addAction('Restart')
             quitpanel = menu.addAction('Quit')
@@ -1842,6 +1861,10 @@ class CdePanel(QtWidgets.QWidget):
 
     #see WorkspaceFuncs.py: Run
     def updateBlinkerList(self):
+        #a launch also ends when its process does: not every app maps a window owned
+        #by the pid that was launched (wrapper scripts, single-instance apps that hand
+        #over to a running copy and exit, apps that fail to start)
+        pruneBlinkerList(Globals.blinkerList)
         wins = ewmh.getClientList()
         #print('-----------------')
         #print(Globals.blinkerList)
@@ -1942,11 +1965,10 @@ Please do 'sudo apt install libgtk-3-0-dbg' or look it up in your package manage
  Without this package you may not be able to start apps by clicking the front panel.
         """
     if not cmdExists('orage'):
-        errormessages+="""
-Note: 'orage' calendar app not found. The panel will try to use the system's default calendar application /'
-when the calendar icon is clicked. You can also install 'orage' or drag any application onto the calendar /
-icon to set a custom calendar application.
-        """
+        # not worth a dialog at every start: the calendar button falls back to another
+        # calendar app (PicButtonCommand.resolve_calendar_button_desktop_entry)
+        print("Note: 'orage' not found; the calendar button uses another calendar app"
+              " (or drag one onto it).")
 
     print(errormessages)
 
