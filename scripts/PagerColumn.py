@@ -35,8 +35,25 @@ class BusyCell(PicButtonBlink):
     light = None
     relaid = False
 
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.pressed.connect(self.light_changed)
+        self.released.connect(self.light_changed)
+
     def lit(self):
         return self.isDown() or self.blinkOn       # as PicButtonBlink
+
+    def updateBlinker(self):
+        was = self.lit()
+        super().updateBlinker()
+        if self.lit() != was:
+            self.light_changed()
+
+    def light_changed(self):
+        # Only here, never from paintEvent: the light is a see-through overlay on this
+        # cell, so repainting it repaints the cell, whose paintEvent would ask again.
+        if self.light is not None:
+            self.light.update()
 
     def paintEvent(self, event):
         if not self.relaid:
@@ -45,8 +62,6 @@ class BusyCell(PicButtonBlink):
         p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
         p.drawPixmap(self.rect(), Globals.IMG['hddlightempty'].img)
         p.end()
-        if self.light is not None:
-            self.light.update()
 
 
 class BusyLight(QtWidgets.QWidget):
