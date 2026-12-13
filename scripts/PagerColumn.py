@@ -23,13 +23,19 @@ class BusyCell(PicButtonBlink):
     """The busy light's cell, minus the light (drawn by BusyLight)."""
     light = None
 
+    def updateBlinker(self):
+        was = self.blinkOn
+        super().updateBlinker()
+        # Only here, never from paintEvent: the light is a see-through overlay on this
+        # cell, so repainting it repaints the cell, whose paintEvent would ask again.
+        if self.blinkOn != was and self.light is not None:
+            self.light.update()
+
     def paintEvent(self, event):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.SmoothPixmapTransform)
         p.drawPixmap(self.rect(), Globals.IMG['hddlightempty'].img)
         p.end()
-        if self.light is not None:
-            self.light.update()
 
 
 class BusyLight(QtWidgets.QWidget):
