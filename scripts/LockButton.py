@@ -40,6 +40,15 @@ TIMEOUT = 1000      # ms per D-Bus call
 RECHECK = 10000     # ms between looks for a restarted service while inhibited
 
 
+def _value(reply, default):
+    """A QDBusReply's value, or default when the call failed (PyQt5's value() raises
+    ValueError on an error reply, e.g. serviceOwner() of a name nobody owns)."""
+    try:
+        return reply.value() if reply.isValid() else default
+    except ValueError:
+        return default
+
+
 class Inhibitor(QtCore.QObject):
     """Holds the inhibits for the panel's lifetime. on: inhibited (at least one service
     accepted); cookies: each service asked, with its cookie (None: it refused) and owner."""
@@ -65,7 +74,7 @@ class Inhibitor(QtCore.QObject):
         if self.bus is None:
             return []
         reg = self.bus.interface()
-        return [s for s in SERVICES if reg.isServiceRegistered(s[0]).value()]
+        return [s for s in SERVICES if _value(reg.isServiceRegistered(s[0]), False)]
 
     def _call(self, svc, method, args):
         msg = QtDBus.QDBusMessage.createMethodCall(svc[0], svc[1], svc[2], method)
@@ -78,7 +87,7 @@ class Inhibitor(QtCore.QObject):
         return reply.arguments()
 
     def _owner(self, name):
-        return self.bus.interface().serviceOwner(name).value() or ''
+        return _value(self.bus.interface().serviceOwner(name), '') or ''   # no owner: an error reply
 
     def _inhibit(self, svc):
         r = self._call(svc, 'Inhibit', [APP, REASON])

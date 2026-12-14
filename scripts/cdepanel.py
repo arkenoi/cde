@@ -888,46 +888,12 @@ class CdePanel(QtWidgets.QWidget):
 
     #keyboard input key bindings keybindings hotkeys
     def keyPressEvent(self, event):
-        if type(event) == QtGui.QKeyEvent:
-            modifiers = QtWidgets.QApplication.keyboardModifiers()
-            M=QtWidgets.QApplication.keyboardModifiers()
-            K=event.key()
-            S=QtCore.Qt.ShiftModifier
-            C=QtCore.Qt.ControlModifier
-            #for debugging
-            if event.key()==67:#c
-                self.openConfigDialog()
-            if event.key()==82:#r
-                self.saveLayout()
-            if event.key()==84:#t
-                self.saveLayout1()
-            if event.key()==80 and modifiers==QtCore.Qt.ShiftModifier:#P
-                self.switchPalette(0)
-            elif event.key()==80:#p
-                self.switchPalette(1)
-            elif K==72:
-                if M==S: self.sharpLess()#H
-                else: self.sharpMore()#h
-            elif K==83:
-                if M==S: self.saturationLess()#S
-                elif M==C: self.saveAll() 
-                else: self.saturationMore()#s
-            elif event.key()==61:#=
-                self.growWindow()
-            elif event.key()==48:#0
-                self.scalingTo1()
-            elif event.key()==45:#-
-                self.shrinkWindow()
-            elif event.key()==78:#n
-                self.toggleNColors()
-            elif event.key() == QtCore.Qt.Key_Escape:
-                self.closeAllDrawers()
-            #control key pressed
-            elif modifiers == QtCore.Qt.ControlModifier:
-                if event.key()==67:#ctrl-c
-                    exitProgram()
-                if event.key()==82:#ctrl-c
-                    restartPanel()
+        # Only Escape (close the drawers). Upstream's single-key shortcuts (p: next
+        # palette, n: 4/8 colours, s/h: saturation/sharpness, -/=/0: size, c, r, t,
+        # ctrl-c: quit, ...) are gone: a click on the panel gives it the keyboard focus,
+        # so typing meant for another window silently restyled the whole desktop.
+        if isinstance(event, QtGui.QKeyEvent) and event.key() == QtCore.Qt.Key_Escape:
+            self.closeAllDrawers()
             event.accept()
         else:
             event.ignore()

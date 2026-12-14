@@ -46,17 +46,12 @@ settings dialog). Edit at your own risk!
 Keys and mouse on panel:
 
 mousewheel:				Switch workspace
-=/-, ctrl-mousewheel:	Larger/smaller size
-h/H, shift-mousewheel:	More/less sharpness
-p/P:		Cycle back/forth through color palettes 
-s/S:		More/less saturated colors in panel
-c:			Pop up config dialog
-r:			Save layout (after moving buttons etc)
-n:			Toggle between 4 and 8 colors mode
+ctrl-mousewheel:		Larger/smaller size
+shift-mousewheel:		More/less sharpness
 esc:		Close all drawers
-ctrl-c:		Exit program
-ctrl-r: 	Restart
-0: 			Resize panel to unscaled 'original' size
+(The old one-letter keys - palette, colours, size, exit - are gone: a
+click on the panel gives it the keyboard, and typing meant for another
+window changed the desktop. Use Settings and the panel menu instead.)
 
 Mousewheel over pavucontrol icon: change speaker volume.
 Mouse at bottom of the screen raises the panel window above all
