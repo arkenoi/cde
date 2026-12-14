@@ -1058,7 +1058,12 @@ class CdePanel(QtWidgets.QWidget):
         reposition=helpme=clearbutton=movebutton=deletedrawer=newdrawer=minimize=installicon=0
         menu = QtWidgets.QMenu(self)
         #self.positionBottomCenter()
-        if getattr(b,'isLauncher',False):
+        if getattr(b,'isLockButton',False):
+            b.menuItems(menu)       # Lock now, Inhibit screensaver (LockButton.py)
+            menu.addSeparator()
+            configure = menu.addAction('Settings')
+            helpme = menu.addAction('Help')
+        elif getattr(b,'isLauncher',False):
             vbox=b.parent()
             #the button's own items first, the panel-wide ones after them
             insertbutton= menu.addAction('New')
@@ -1594,7 +1599,8 @@ class CdePanel(QtWidgets.QWidget):
     def insertLockButton(self,opts):
        self.vbox = VBox(self.hbox)
        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
-       b = PicButtonCommand('lockwithbg','lockwithbgpressed','',self.opts.lockbuttoncommand,opts,self.vbox)
+       from LockButton import LockButton    # right click: lock now / inhibit screensaver
+       b = LockButton('lockwithbg','lockwithbgpressed',self.opts.lockbuttoncommand,opts,self.vbox)
        from PanelStrip import PinButton
        self.pinButton = PinButton(self,opts,self.vbox)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
