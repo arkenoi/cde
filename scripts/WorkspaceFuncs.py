@@ -513,6 +513,8 @@ def getCurrentWorkspace():
 
 #best not rely on wmctrl
 def setNumberOfWorkspaces(n):
+    if KdeSession.active():
+        KdeSession.add_workspaces(n)
     ewmh.setNumberOfDesktops(n)
     ewmh.display.flush()
 #def setNumberOfWorkspaces(n):

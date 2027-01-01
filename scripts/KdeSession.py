@@ -8,6 +8,7 @@ keyboard layout. Nothing here runs outside KDE.
 SPDX-License-Identifier: MIT
 """
 import os
+import subprocess
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -30,6 +31,22 @@ def active():
 def command(cmd):
     """The KDE command for one of Xfce's; any other (the user's own) stays."""
     return COMMANDS.get(cmd, cmd) if active() else cmd
+
+
+# ------------------------------------------------------------------ workspaces
+def add_workspaces(n):
+    """Asks KWin itself for the workspaces up to n: an X11 program's request is lost while
+    Xwayland has no window manager, as after a restart of it."""
+    manager = ['org.kde.KWin', '/VirtualDesktopManager']
+    bus = ['busctl', '--user', '--timeout=5']
+    try:
+        count = int(subprocess.check_output(bus + ['get-property'] + manager + [manager[0] + '.VirtualDesktopManager', 'count'],
+                                            universal_newlines=True).split()[1])
+        for i in range(count, n):
+            subprocess.check_call(bus + ['call'] + manager + [manager[0] + '.VirtualDesktopManager', 'createDesktop', 'us', str(i), ''],
+                                  stdout=subprocess.DEVNULL)
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
+        print('workspaces:', e)
 
 
 # ------------------------------------------------------------------ wallpaper

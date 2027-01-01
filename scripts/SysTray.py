@@ -28,6 +28,8 @@ try:
     from Xlib.ext import composite as xcomposite, damage as xdamage
 except ImportError:  # pragma: no cover
     xcomposite = xdamage = None
+import KdeSession
+import TrayRescue
 from PicButton import PicButton
 
 REQUEST_DOCK, BEGIN_MESSAGE, CANCEL_MESSAGE = 0, 1, 2
@@ -141,6 +143,8 @@ class _QtXcb:
             L.xcb_get_input_focus_reply.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
             L.xcb_get_input_focus_reply.restype = ctypes.c_void_p
             L.xcb_flush.argtypes = [ctypes.c_void_p]
+            L.xcb_set_close_down_mode.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
+            L.xcb_set_close_down_mode.restype = ctypes.c_uint
             self.libc.free.argtypes = [ctypes.c_void_p]
         except Exception as e:
             print('systray: no QtX11Extras (' + repr(e) + '); icons may be lost if the panel crashes')
@@ -152,6 +156,11 @@ class _QtXcb:
     def reparent(self, win, parent, x, y, keep):
         self.lib.xcb_reparent_window(self.c, win, parent, x, y)
         self.lib.xcb_change_save_set(self.c, 0 if keep else 1, win)   # 0 = insert, 1 = delete
+        self.sync()
+
+    def keep_windows(self, keep):
+        """Whether the X server keeps the panel's windows when it dies; see TrayRescue."""
+        self.lib.xcb_set_close_down_mode(self.c, X.RetainTemporary if keep else X.DestroyAll)
         self.sync()
 
     def sync(self):
@@ -413,6 +422,11 @@ class SysTray(QtCore.QObject):
         self.isz = cell - 4             # icon size inside a cell
         self.icons = {}
         self.retries = {}
+        if KdeSession.active():
+            try:
+                TrayRescue.rescue(0.5)      # of a panel that died
+            except Exception as e:
+                print('systray: ' + repr(e))
         self.d = xdisplay.Display()
         self.root = self.d.screen().root
         self.qx = _QtXcb()
@@ -467,6 +481,9 @@ class SysTray(QtCore.QObject):
         if self.d.get_selection_owner(self.sel) != self.owner:
             print('systray: could not become the tray manager')
             return
+        if KdeSession.active() and self.qx.ok():
+            TrayRescue.mark(self.d, self.owner.id, int(area.window().winId()))
+            self.qx.keep_windows(True)
         if prev != X.NONE:
             print('systray: took the tray over from window 0x%x' % prev.id)
         # tell clients (Qubes GUI daemon, GTK) that a tray is here: they (re)dock
@@ -801,6 +818,9 @@ class SysTray(QtCore.QObject):
                 pass
         self.icons.clear()
         try:
+            if KdeSession.active() and self.qx.ok():
+                self.qx.keep_windows(False)
+                TrayRescue.unmark(self.d)
             self.owner.destroy()
             self.d.flush()
         except Exception:
