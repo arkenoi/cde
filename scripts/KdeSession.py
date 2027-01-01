@@ -35,8 +35,8 @@ def command(cmd):
 
 # ------------------------------------------------------------------ workspaces
 def add_workspaces(n):
-    """Asks KWin itself for the workspaces up to n: after a crash of KWin an X11 program's
-    request was sometimes lost."""
+    """Asks KWin itself for the workspaces up to n: an X11 program's request is lost while
+    Xwayland has no window manager, as after a restart of it."""
     manager = ['org.kde.KWin', '/VirtualDesktopManager']
     bus = ['busctl', '--user', '--timeout=5']
     try:
