@@ -9,8 +9,8 @@ send the list back over D-Bus; activating, minimizing and closing go the same wa
 Nothing stays loaded in KWin. Such a window has a number below 0 here.
 
 Whose window it is: qubes' windows get their colour scheme and "qube:" before their class
-in dom0 (label-frame.py), never from the qube. A window of the program that shows a qube's
-windows without that is told by its process.
+in dom0 (label-frame.py), never from the qube. Any other window counts as dom0's only if its
+process is known to be; else it is shown as one of the qube "?".
 SPDX-License-Identifier: MIT
 """
 import json
@@ -136,15 +136,29 @@ def _label(scheme):
     return QtGui.QColor(_labels[scheme])
 
 
-def _qube_of_process(pid):
+def _of_dom0(pid):
+    """Whether a window without a label is surely one of dom0's own: its process runs as the user, and neither it nor what
+    started it shows windows of qubes. What can't be read doesn't count as dom0's."""
     try:
-        with open('/proc/%d/environ' % pid, 'rb') as f:
-            for v in f.read().split(b'\0'):
-                if v.startswith(b'WL_SECPROXY_SECURITY_DOMAIN_NAME='):
-                    return v.split(b'=', 1)[1].decode('utf-8', 'replace') or '?'
-    except OSError:
+        if os.stat('/proc/%d' % pid).st_uid != os.getuid():
+            return False
+        for _ in range(64):
+            if pid <= 1:
+                return True
+            with open('/proc/%d/stat' % pid, encoding='utf-8', errors='replace') as f:
+                up = int(f.read().rpartition(')')[2].split()[1])
+            with open('/proc/%d/cmdline' % pid, 'rb') as f:
+                line = f.read().split(b'\0')
+            try:
+                line.append(os.fsencode(os.readlink('/proc/%d/exe' % pid)))
+            except PermissionError:         # root's, such as what starts the session
+                pass
+            if any(os.path.basename(a).startswith((b'qubes-virtgpu', b'label-frame')) for a in line):
+                return False
+            pid = up
+    except (OSError, ValueError, IndexError):
         pass
-    return '?'
+    return False
 
 
 class Window(object):
@@ -159,8 +173,8 @@ class Window(object):
         name = d['cls']
         if self.color is not None:
             self.vm, _, name = name.partition(':')
-        elif d['name'] == 'qubes-virtgpu-host':
-            self.vm = _qube_of_process(d['pid'])
+        elif not _of_dom0(d['pid']):
+            self.vm = '?'
         if self.vm and self.title.startswith('[%s] ' % self.vm):
             self.title = self.title[len(self.vm) + 3:]
         self.inst = self.cls = name or None
