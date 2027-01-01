@@ -75,12 +75,14 @@ def run_capture_oe(cmd):
 
 # NON BLOCKING — returns the Popen object (fire-and-forget style callers).
 # (was execWSysLibNonBlock)
+# No pipes: nobody reads them, and they close as soon as the caller drops the object. A program
+# that then prints a warning (KDE's do at every start) would be killed by SIGPIPE.
 def run_bg(cmd):
     argv = _as_argv(cmd, "run_bg")
     try:
         p = subprocess.Popen(
-            argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=pip_env, universal_newlines=True,
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, env=pip_env, cwd=os.path.expanduser('~'),
         )
     except OSError as e:
         print(argv)
@@ -92,14 +94,12 @@ def run_bg(cmd):
 
 # BLOCKING — returns stdout; raises CalledProcessError on nonzero (like check_output).
 # (was execWSysLibsStdO)
+# Prints nothing: the output can be private (the command lines of all processes) and would be in the log.
 def run_capture(cmd):
     argv = _as_argv(cmd, "run_capture")
-    print(argv)
-    output = subprocess.check_output(
+    return subprocess.check_output(
         argv, stderr=subprocess.STDOUT, env=pip_env, universal_newlines=True,
     )
-    print(output)
-    return output
 
 
 def cmd_exists(cmd, path=None):

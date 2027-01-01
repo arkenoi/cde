@@ -109,12 +109,13 @@ class PicButtonBlink(PicButton):
     #def purgeBlinkerList(self):
         #purgeBlinkerList()
     def updateBlinker(self):
+        was=self.blinkOn
         if len(self.blinkerList)>0:
             if self.blinkOn==True:self.blinkOn=False
             else: self.blinkOn=True
         else:
             self.blinkOn=False
-        self.update()
+        if self.blinkOn!=was: self.update()
     def paintEvent(self, event):
         if self.isDown() or self.blinkOn: 
             pixbgcur=Globals.IMG[self.filebgpressedtag].img

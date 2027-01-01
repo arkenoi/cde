@@ -206,6 +206,8 @@ def prepareBackdrop(opts,i,backdropsrc,wscol,w,h):
     #6 concurrent jobs fill the cores properly.
     if Globals.convertversion>0:
         return run_bg(['convert', '-limit', 'thread', '1', backdropoutxpm, backdropoutpng])
+    #no ImageMagick: Qt reads the XPM as well, only slower
+    QtGui.QPixmap(backdropoutxpm).save(backdropoutpng,'PNG')
     return None
 
 #IN LAPTOP XUBUNTU IT IS THIS
@@ -351,6 +353,11 @@ def _try_xsetroot_backdrop(bgfile):
 def setAllXfBackdrops(opts):
     """Point every workspace at its BACKDROP{i}.png with the right image style, then
     reload xfdesktop once (a colour change on another workspace shows there too)."""
+    import KdeSession
+    if KdeSession.active():
+        files={i:(os.path.join(Globals.backdropdir,'BACKDROP%d.png' % i),styleForWorkspace(opts,i)==XFCE_STYLE_TILED)
+               for i in range(1,opts.nworkspaces+1)}
+        return KdeSession.set_wallpapers({i:f for i,f in files.items() if os.path.exists(f[0])})
     paths=xfconfWorkspacePaths() or ["/backdrop/screen0/monitor0/workspace"]
     bases=[]
     for wp in paths:

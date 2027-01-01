@@ -188,6 +188,10 @@ class ColorDialog(QtWidgets.QDialog, ui_ColorDialog.Ui_Dialog):
         #DIT WERKT NIET MET DEZE2, WAAROM?
         #execWSysLibsNonBlckStdOE(sys.argv[0])
         #execWSysLibNonBlock(sys.argv[0])
+        import KdeSession
+        if KdeSession.active():
+            from process_launch import restartPanel
+            restartPanel()
         subprocess.Popen([sys.argv[0]], shell=False, universal_newlines=True)   # SEC-005: no shell for self-restart
         os.kill(os.getpid(), signal.SIGINT)
         sys.exit(0)

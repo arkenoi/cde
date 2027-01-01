@@ -26,7 +26,11 @@ import os
 import atexit
 import logging
 import platform_utils
+import process_launch
 import traceback
+if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':'):
+    # sys.path has it already; the programs that the panel starts shouldn't get our modules
+    process_launch.PYTHONPATH = os.environ.pop('PYTHONPATH', '')
 
 
 def _log_unhandled(exc_type, exc, tb):
@@ -129,6 +133,7 @@ from PicButton import PicButton, PicButtonBlink
 from PicButtonCommand import *
 from PicButtonToggle import PicButtonToggle, PicButtonWorkspace
 import WorkspaceFuncs
+import KdeSession
 from functools import partial
 try:
     from ewmh import EWMH
@@ -350,6 +355,7 @@ class CdePanel(QtWidgets.QWidget):
         self.workspaceButtonTimer=QtCore.QTimer()
         self.workspaceButtonTimer.timeout.connect(self.updateWorkspaceButtons)
         self.workspaceButtonTimer.start(100)
+        if KdeSession.active(): KdeSession.watch_workspace(self.updateWorkspaceButtons,self.workspaceButtonTimer,self)
         # favorite qubes (Favorites.py): qube details once qubesd answers, then the
         # file manager / terminal / browser / calendar buttons follow the workspace
         self.favLoadTries=0
@@ -734,6 +740,7 @@ class CdePanel(QtWidgets.QWidget):
         if (currentworkspace != self.previousWorkspace): 
             print('WORKSPACE CHANGED TO '+str(currentworkspace))
             self.previousWorkspace=currentworkspace
+            if KdeSession.active(): KdeSession.show_workspace(currentworkspace)
             for i in self.workspaceButtonList:
                 if currentworkspace==i.workspacenr: i.setChecked(True)
                 else: i.setChecked(False)
@@ -1681,7 +1688,7 @@ class CdePanel(QtWidgets.QWidget):
        self.vbox = VBox(self.hbox)
        b = PicButton('bordertopsquareunfocussed','bordertopsquareunfocussed','empty',opts,self.vbox)
        from LockButton import LockButton    # right click: lock now / inhibit screensaver
-       b = LockButton('lockwithbg','lockwithbgpressed',self.opts.lockbuttoncommand,opts,self.vbox)
+       b = LockButton('lockwithbg','lockwithbgpressed',KdeSession.command(self.opts.lockbuttoncommand),opts,self.vbox)
        from PanelStrip import PinButton
        self.pinButton = PinButton(self,opts,self.vbox)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
@@ -1694,7 +1701,7 @@ class CdePanel(QtWidgets.QWidget):
        # level with the lock, EXIT with the pin, the busy light just above EXIT
        import PagerColumn
        busy = PagerColumn.BusyCell(Globals.blinkerList,'hddlightempty','hddlightempty',opts,self.vbox)
-       exitb = ExitButton('exitbutton','exitbuttonpressed','',self.opts.exitbuttoncommand,opts,self.vbox)
+       exitb = ExitButton('exitbutton','exitbuttonpressed','',KdeSession.command(self.opts.exitbuttoncommand),opts,self.vbox)
        b = PicButton('borderbottomsquareunfocussed','borderbottomsquareunfocussed','empty',opts,self.vbox)
        self.vbox.initAfterFilling()
        flag = None
@@ -2072,6 +2079,7 @@ class CdePanel(QtWidgets.QWidget):
             started.setdefault(pid,now)
             if now-started[pid]>30 or not os.path.exists('/proc/%d' % pid):
                 Globals.blinkerList.remove(pid); started.pop(pid,None)
+        if not Globals.blinkerList: return      # at rest: don't ask for every window's process each second
         wins = ewmh.getClientList()
         #print('-----------------')
         #print(Globals.blinkerList)
@@ -2159,7 +2167,7 @@ def main():
     print('\nCDE/Motif Theme 1.5.3. Starting cdepanel ...')
     print('checking for some required executables...\n')
     errormessages=''
-    if not cmdExists('convert'):
+    if not KdeSession.active() and not cmdExists('convert'):
         errormessages="""
 Required program 'convert' from package ImageMagick not found. /
 Please do 'sudo apt install imagemagick' or look it up in your package manager. /
@@ -2228,7 +2236,7 @@ Please do 'sudo apt install libgtk-3-0-dbg' or look it up in your package manage
     Globals.blinkerList=[]
 
 
-    Globals.convertversion=convertVersion()
+    Globals.convertversion=convertVersion() if cmdExists('convert') else 0
 
     #init opts (options) for main panel. Loaded from default file pycdeconfig
     #note: the opts are passed down to PicButton.py objects, so they can set their backgrounds to the right colors

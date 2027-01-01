@@ -28,6 +28,7 @@ from WorkspaceFuncs import Run,RunDesktopEntry
 import os
 import re
 import Globals
+import KdeSession
 from xdg import DesktopEntry
 import datetime
 from math import sqrt
@@ -622,7 +623,8 @@ class PicButtonClock(PicButtonCommandLauncher1):
         timer = QtCore.QTimer(self)
         timer.timeout.connect(self.update)
         #'sweeping' hand ;)
-        self.ntickspersec=3
+        # each tick is a new picture for KWin to put on the screen, so on KDE only one a second
+        self.ntickspersec=1 if KdeSession.active() else 3
         self.mspertick=int(1000/float(self.ntickspersec))
         print(self.mspertick)
         timer.start(self.mspertick)

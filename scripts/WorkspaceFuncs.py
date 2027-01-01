@@ -33,6 +33,7 @@ except Exception as e:
 from Xlib import X
 from Xlib.error import BadWindow
 import Globals
+import KdeSession
 from PyQt5 import QtCore, QtGui, QtWidgets
 from functools import partial
 from xdg import BaseDirectory, DesktopEntry
@@ -298,6 +299,10 @@ def RunDesktopEntry(desktopentrypath):
     if dom0_orage and not which('orage'):
         print("Orage not found, trying to use system default calendar application")
         cmd = ['xdg-open', 'calendar:']   # argv, shell=False (Phase 2: was a bare string)
+    # KWin draws the frame, not the theme: with "Display borders around new windows" off, which
+    # is for the theme's own frame on Xfce, the terminal would have none. The setting stays as it is.
+    elif command=='xfce4-terminal' and not qube_entry and KdeSession.active():
+        cmd = ['xfce4-terminal', '--show-borders']
     # Use gtk-launch if available
     elif which('gtk-launch'):
         desktopentrybase=os.path.basename(desktopentrypath)

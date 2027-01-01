@@ -585,7 +585,6 @@ def findIconFromName1(name, default_icon=None):
     
     # If no name provided, return default icon
     if not name:
-        print(f"No icon name provided, using default icon: {default_icon}")
         return default_icon
         
     # Reuse a previously-resolved result for this name (deterministic within a
