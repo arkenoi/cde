@@ -355,6 +355,7 @@ class CdePanel(QtWidgets.QWidget):
         self.workspaceButtonTimer=QtCore.QTimer()
         self.workspaceButtonTimer.timeout.connect(self.updateWorkspaceButtons)
         self.workspaceButtonTimer.start(100)
+        if KdeSession.active(): KdeSession.watch_workspace(self.updateWorkspaceButtons,self.workspaceButtonTimer,self)
         # favorite qubes (Favorites.py): qube details once qubesd answers, then the
         # file manager / terminal / browser / calendar buttons follow the workspace
         self.favLoadTries=0
@@ -2078,6 +2079,7 @@ class CdePanel(QtWidgets.QWidget):
             started.setdefault(pid,now)
             if now-started[pid]>30 or not os.path.exists('/proc/%d' % pid):
                 Globals.blinkerList.remove(pid); started.pop(pid,None)
+        if not Globals.blinkerList: return      # at rest: don't ask for every window's process each second
         wins = ewmh.getClientList()
         #print('-----------------')
         #print(Globals.blinkerList)

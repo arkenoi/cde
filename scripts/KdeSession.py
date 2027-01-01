@@ -108,6 +108,34 @@ def show_workspace(nr, again=False):
         w.show()
 
 
+# ------------------------------------------------------------------ KWin's signals
+class Watch(QtCore.QObject):
+    """Calls back when KWin says that something changed. Then asking it all the time isn't
+    needed; the timers stay, slower, in case a signal is missed."""
+
+    def __init__(self, callback, service, path, interface, signal, parent=None):
+        super().__init__(parent)
+        self.callback = callback
+        self.works = QtDBus is not None and QtDBus.QDBusConnection.sessionBus().connect(
+            service, path, interface, signal, self.changed)
+
+    @QtCore.pyqtSlot(QtDBus.QDBusMessage if QtDBus is not None else object)
+    def changed(self, message):
+        self.callback()
+
+
+def watch_workspace(callback, timer, parent):
+    w = Watch(callback, 'org.kde.KWin', '/VirtualDesktopManager', 'org.kde.KWin.VirtualDesktopManager', 'currentChanged', parent)
+    if w.works:
+        timer.start(2000)
+
+
+def watch_layout(callback, timer, parent):
+    w = Watch(callback, 'org.kde.keyboard', '/Layouts', 'org.kde.KeyboardLayouts', 'layoutChanged', parent)
+    if w.works:
+        timer.start(3000)
+
+
 # ------------------------------------------------------------------ keyboard layouts
 class Layouts(object):
     """KWin's keyboard layouts, with the methods of KbdLayout.Xkb. On Wayland the X server's

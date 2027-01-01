@@ -275,6 +275,8 @@ class KbdFlag(QtWidgets.QWidget):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.poll)
         self.timer.start(300)
+        if KdeSession.active():
+            KdeSession.watch_layout(self.poll, self.timer, self)
         self._ticks = 0
         self.updateTip()
         self.show()

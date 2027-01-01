@@ -94,14 +94,12 @@ def run_bg(cmd):
 
 # BLOCKING — returns stdout; raises CalledProcessError on nonzero (like check_output).
 # (was execWSysLibsStdO)
+# Prints nothing: the output can be private (the command lines of all processes) and would be in the log.
 def run_capture(cmd):
     argv = _as_argv(cmd, "run_capture")
-    print(argv)
-    output = subprocess.check_output(
+    return subprocess.check_output(
         argv, stderr=subprocess.STDOUT, env=pip_env, universal_newlines=True,
     )
-    print(output)
-    return output
 
 
 def cmd_exists(cmd, path=None):
