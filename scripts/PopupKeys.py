@@ -290,7 +290,7 @@ class PopupKeyFilter(QtCore.QObject):
             b = self.bindings.get().get((kc, mask))
             if b and b[0] == 'command':
                 try:
-                    subprocess.Popen(shlex.split(b[1]), start_new_session=True, stdin=subprocess.DEVNULL,
+                    subprocess.Popen(shlex.split(b[1]), start_new_session=True, cwd=os.path.expanduser('~'), stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 except Exception:
                     pass

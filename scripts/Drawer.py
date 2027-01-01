@@ -878,7 +878,7 @@ class DrawerEntry1(DrawerEntryBase):
         if not cmd: return
         import subprocess
         try:
-            subprocess.Popen(list(cmd),start_new_session=True,stdin=subprocess.DEVNULL,
+            subprocess.Popen(list(cmd),start_new_session=True,cwd=os.path.expanduser('~'), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         except OSError as e:
             print('Qubes menu: cannot start '+repr(cmd)+': '+str(e))

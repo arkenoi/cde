@@ -713,7 +713,7 @@ def main():
             chosen_win.append(int(act.property("x11win")))   # activated once the menu is gone
             return
         if act is not None and act.data():
-            subprocess.Popen(list(act.data()), start_new_session=True, stdin=subprocess.DEVNULL,
+            subprocess.Popen(list(act.data()), start_new_session=True, cwd=os.path.expanduser('~'), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     menu.triggered.connect(launch)          # clicks, and Run from the right-click menu
     menu.exec(QtGui.QCursor.pos())
