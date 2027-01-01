@@ -35,6 +35,8 @@ import subprocess
 
 import platform_utils
 
+PYTHONPATH = ''     # what the panel itself was started with (cdepanel.py)
+
 
 def _flushPendingSave():
     """Write a pending (delayed) panel save now: Restart and Quit end the process with
@@ -60,6 +62,9 @@ def restartPanel():
         cmd = [sys.argv[0]]
     else:
         cmd = [sys.executable, os.path.abspath(sys.argv[0])]
+    import KdeSession
+    if KdeSession.active():     # there the panel is a service: the same process goes on
+        os.execve(cmd[0], cmd, dict(os.environ, PYTHONPATH=PYTHONPATH))
     subprocess.Popen(cmd, universal_newlines=True)
     os.kill(os.getpid(), signal.SIGINT)
     sys.exit(0)

@@ -40,6 +40,7 @@ class DesktopEnvironment(Enum):
     XFCE = 1
     LXQT = 2
     GNOME = 3
+    KDE = 4
 
 
 def detect_desktop_environment():
@@ -60,6 +61,10 @@ def detect_desktop_environment():
     # Check for LXQt
     if 'lxqt' in desktop or 'lxqt' in session:
         return DesktopEnvironment.LXQT
+    
+    # Check for KDE Plasma
+    if 'kde' in desktop.split(':'):
+        return DesktopEnvironment.KDE
     
     # Check for GNOME (fallback for some DEs)
     if 'gnome' in desktop or 'gnome' in session:
@@ -105,6 +110,9 @@ def get_environment_module(desktop_env):
         elif env_name == 'lxqt':
             from ThemeLxqt import LxqtTheme
             return LxqtTheme()
+        elif env_name == 'kde':
+            from ThemeKde import KdeTheme
+            return KdeTheme()
         else:
             # Fallback to XFCE theming for unsupported/unknown environments
             logger.info(f"Unknown environment '{env_name}', falling back to XFCE theming")

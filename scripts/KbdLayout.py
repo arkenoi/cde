@@ -18,6 +18,7 @@ import subprocess
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 import Globals
+import KdeSession
 
 XKB_USE_CORE_KBD = 0x0100
 FLAG_DIRS = ['/usr/share/xfce4/xkb/flags']
@@ -264,7 +265,7 @@ class KbdFlag(QtWidgets.QWidget):
         self.xkb = None
         self.lays, self.cur = [], 0
         try:
-            self.xkb = Xkb()
+            self.xkb = KdeSession.Layouts(Xkb()) if KdeSession.active() else Xkb()
             self.lays = self.xkb.layouts()
             self.cur = self.xkb.group()
         except Exception as ex:
@@ -353,7 +354,8 @@ class KbdFlag(QtWidgets.QWidget):
         m.exec_(e.globalPos())
 
     def settings(self):
-        for cmd in (['xfce4-keyboard-settings'], ['xfce4-settings-manager', '--dialog', 'keyboard-settings']):
+        xfce = (['xfce4-keyboard-settings'], ['xfce4-settings-manager', '--dialog', 'keyboard-settings'])
+        for cmd in KdeSession.KEYBOARD_SETTINGS if KdeSession.active() else xfce:
             try:
                 subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 return
