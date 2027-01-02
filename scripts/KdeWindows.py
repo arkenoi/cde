@@ -172,7 +172,7 @@ class Window(object):
         self.color, self.vm = _label(d['scheme']), None
         name = d['cls']
         if self.color is not None:
-            self.vm, _, name = name.partition(':')
+            self.vm, _, name = name.partition(':') if ':' in name else ('?', '', name)
         elif not _of_dom0(d['pid']):
             self.vm = '?'
         if self.vm and self.title.startswith('[%s] ' % self.vm):
