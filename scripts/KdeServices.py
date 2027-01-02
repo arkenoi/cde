@@ -41,6 +41,7 @@ EXPIRED, DISMISSED, CLOSED = 1, 2, 3    # reasons, from the specification
 
 LABELS = dict(red='#cc0000', orange='#f57900', yellow='#edd400', green='#73d216', gray='#555753', blue='#3465a4', purple='#75507b', black='#000000')
 OUTSIDE = 2 * 10                        # the line and the space beside the text
+LINES, LINES_QUBE = 20, 8               # of a text at most; the rest is left out
 
 CSS = """
 .cde-note, .cde-note button {{ background-image: none; background-color: {bg}; color: {fg};
@@ -58,12 +59,17 @@ def plain(text, most):
     return ''.join(c if c == '\n' or c.isprintable() else ' ' for c in text)[:most]
 
 
+def lines(text):
+    """Without empty lines, and as one paragraph: Pango counts the lines of each paragraph by itself."""
+    return '\u2028'.join(t for t in text.split('\n') if t.strip())
+
+
 def label_colour(app, icon):
     """Of a notification that Qubes' proxy passes on: the colour of the qube's label. None for dom0's own.
     The proxy says both by itself ("Qube: work", "appvm-red"), the qube has no influence on them."""
     if not app.startswith('Qube: '):
         return None
-    label = os.path.basename(icon).rsplit('-', 1)[-1]
+    label = os.path.basename(icon).split('-', 1)[-1]        # a label's name may have a dash, the kinds of qubes have none
     c = configparser.RawConfigParser(strict=False)
     try:            # what the frames of the qube's windows have
         c.read(os.path.expanduser('~/.local/share/qubes-kde/%s.colors' % label))
@@ -143,9 +149,9 @@ class Notifications(object):
             top.pack_end(sign, False, False, 0)
         room = WIDTH - OUTSIDE - sum(42 for i in (image, sign) if i is not None)
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        for text, style in ((plain(title, 200), 'title'), (plain(body, 1000), 'text')):
+        for text, style, most in ((plain(title, 200).replace('\n', ' '), 'title', 1 if qube else 3), (lines(plain(body, 1000)), 'text', LINES_QUBE if qube else LINES)):
             if text.strip():
-                label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=1)
+                label = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=1, lines=most, ellipsize=Pango.EllipsizeMode.END)
                 label.set_size_request(room, -1)        # else the height is that of a narrower one
                 label.get_style_context().add_class(style)
                 texts.pack_start(label, False, False, 0)
@@ -155,6 +161,7 @@ class Notifications(object):
         for key, text in list(zip(actions[::2], actions[1::2]))[:4]:
             if key != 'default':
                 b = Gtk.Button(label=plain(text, 40), can_focus=False)
+                b.get_child().set_ellipsize(Pango.EllipsizeMode.END)
                 b.connect('clicked', lambda _, k: self.invoke(nr, k), key)
                 buttons.pack_start(b, False, False, 0)
         if buttons.get_children():
@@ -167,9 +174,9 @@ class Notifications(object):
         # urgent ones, and those that ask for it, stay until they are clicked
         seconds = 0 if urgent or timeout == 0 else min(max(timeout / 1000, 3), 60) if timeout > 0 else SECONDS
         timer = GLib.timeout_add(int(seconds * 1000), self.expire, nr) if seconds else 0
-        self.open[nr] = (w, timer, time.monotonic(), bool(qube))
-        if len(self.open) > MOST:       # the oldest goes; dom0's own only when no qube has any
-            self.close(min(self.open, key=lambda n: (not self.open[n][3], self.open[n][2])), EXPIRED)
+        self.open[nr] = (w, timer, time.monotonic(), app if qube else '')
+        if len(self.open) > MOST:
+            self.close(self.surplus(), EXPIRED)
             if nr not in self.open:
                 return nr
         frame.show_all()
@@ -187,15 +194,24 @@ class Notifications(object):
             return None
         return Gtk.Image.new_from_pixbuf(theme.load_icon(name, 32, Gtk.IconLookupFlags.FORCE_SIZE))
 
+    def surplus(self):
+        """The one that goes when there are too many: the oldest of the qube that has most; dom0's own only when no qube has any."""
+        qubes = [n[3] for n in self.open.values()]
+        return min(self.open, key=lambda n: (not self.open[n][3], -qubes.count(self.open[n][3]), self.open[n][2]))
+
     def place(self):
-        """In the upper right corner of the main screen, the newest at the bottom."""
+        """In the upper right corner of the main screen: dom0's own first, then the qubes', the newest at the bottom. All of them fit on the screen."""
         d = Gdk.Display.get_default()
         area = (d.get_primary_monitor() or d.get_monitor(0)).get_workarea()
+        sizes = {nr: n[0].get_size() for nr, n in self.open.items()}
+        while len(self.open) > 1 and 12 + sum(sizes[nr][1] + 6 for nr in self.open) > area.height:
+            nr = self.surplus()
+            self.drop(nr)
+            self.closed(nr, EXPIRED)
         y = area.y + 12
-        for nr in sorted(self.open, key=lambda n: self.open[n][2]):
-            w = self.open[nr][0]
-            width, height = w.get_size()
-            w.move(area.x + area.width - width - 12, y)
+        for nr in sorted(self.open, key=lambda n: (bool(self.open[n][3]), self.open[n][2])):
+            width, height = sizes[nr]
+            self.open[nr][0].move(area.x + area.width - width - 12, y)
             y += height + 6
         return False
 
@@ -232,8 +248,11 @@ class Notifications(object):
     def close(self, nr, reason):
         if nr in self.open:
             self.drop(nr)
-            self.bus.emit_signal(None, PATH, NAME, 'NotificationClosed', GLib.Variant('(uu)', (nr, reason)))
+            self.closed(nr, reason)
             self.place()
+
+    def closed(self, nr, reason):
+        self.bus.emit_signal(None, PATH, NAME, 'NotificationClosed', GLib.Variant('(uu)', (nr, reason)))
 
 
 
