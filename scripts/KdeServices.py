@@ -160,7 +160,7 @@ class Notifications(object):
         buttons = Gtk.Box(spacing=6, halign=Gtk.Align.END)
         for key, text in list(zip(actions[::2], actions[1::2]))[:4]:
             if key != 'default':
-                b = Gtk.Button(label=plain(text, 40), can_focus=False)
+                b = Gtk.Button(label=plain(text, 40).replace('\n', ' '), can_focus=False)
                 b.get_child().set_ellipsize(Pango.EllipsizeMode.END)
                 b.connect('clicked', lambda _, k: self.invoke(nr, k), key)
                 buttons.pack_start(b, False, False, 0)
