@@ -31,6 +31,8 @@ from PyQt5 import QtCore, QtGui
 from Xlib import X, Xatom, display as xdisplay, error as xerror
 from Xlib.protocol import event as xevent
 
+import KdeWindows
+
 STICKY = 0xFFFFFFFF
 
 _d = None
@@ -214,7 +216,7 @@ def snapshot():
         x.transient_for = tf.id if tf else None
         x._icon = None
         out.append(x)
-    return out
+    return out + [w for w in KdeWindows.windows(Win.label) if not w.skip]      # KDE: those that are no X11 windows
 
 
 def current_desktop():
@@ -223,6 +225,13 @@ def current_desktop():
 
 
 def active_window():
+    for w in KdeWindows.windows(Win.label):
+        if w.active:
+            return w.wid
+    return _active_x11()
+
+
+def _active_x11():
     v = _prop(_disp().screen().root, '_NET_ACTIVE_WINDOW')
     return v[0] if v else 0
 
@@ -244,6 +253,8 @@ def _send(win, typ, data):
 
 def activate(wid):
     """Switch to the window's workspace, restore it if minimized, raise and focus it."""
+    if wid < 0:
+        return KdeWindows.act(wid, 'activate')
     d = _disp()
     root = d.screen().root
     w = d.create_resource_object('window', wid)
@@ -253,20 +264,26 @@ def activate(wid):
     ts = _timestamp()
     if desk[0] != STICKY and desk[0] != current_desktop():
         _send(root, '_NET_CURRENT_DESKTOP', [desk[0], ts])
-    _send(w, '_NET_ACTIVE_WINDOW', [2, ts, active_window()])
+    _send(w, '_NET_ACTIVE_WINDOW', [2, ts, _active_x11()])
     return True
 
 
 def minimize(wid):
+    if wid < 0:
+        return KdeWindows.act(wid, 'minimize')
     _send(_disp().create_resource_object('window', wid), 'WM_CHANGE_STATE', [3])    # IconicState
 
 
 def toggle_maximize(wid, on):
+    if wid < 0:
+        return KdeWindows.act(wid, 'maximize' if on else 'unmaximize')
     _send(_disp().create_resource_object('window', wid), '_NET_WM_STATE',
           [1 if on else 0, _atom('_NET_WM_STATE_MAXIMIZED_VERT'), _atom('_NET_WM_STATE_MAXIMIZED_HORZ'), 2])
 
 
 def close(wid):
+    if wid < 0:
+        return KdeWindows.act(wid, 'close')
     _send(_disp().create_resource_object('window', wid), '_NET_CLOSE_WINDOW', [_timestamp(), 2])
 
 

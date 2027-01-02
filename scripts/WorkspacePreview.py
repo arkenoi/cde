@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 from PyQt5 import QtCore, QtGui, QtWidgets
 from Xlib import X, Xatom, display as xdisplay, error as xerror
 import Globals
+import KdeWindows
 import WinTasks
 
 MAX_ICONS = 64          # window icons read per preview (the topmost visible windows)
@@ -104,11 +105,15 @@ def windows_on(desktop):
         color = QtGui.QColor((col[0] >> 16) & 255, (col[0] >> 8) & 255, col[0] & 255) if col else None
         out.append([x - l, y - top, g.width + l + r, g.height + top + b, title, color,
                     None, _atom('_NET_WM_STATE_HIDDEN') in state, w])
+    # KDE: windows that are no X11 windows, each above as many X11 windows as in KWin's own order
+    here = [w for w in KdeWindows.windows(WinTasks.Win.label) if w.desk == desktop and not w.skip_pager]
+    for n, w in enumerate(here):
+        out.insert(min(w.below + n, len(out)), list(w.at) + [w.label(), w.color, None, w.hidden, w])
     # icons: only for drawn (not minimized) windows, at most MAX_ICONS, topmost first
     n = 0
     for wn in reversed(out):
         if not wn[7] and n < MAX_ICONS:
-            wn[6] = _icon(wn[8])
+            wn[6] = wn[8].icon(32) if wn[8].id < 0 else _icon(wn[8])
             n += 1
     return [tuple(wn) for wn in out]
 
